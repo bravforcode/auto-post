@@ -1,44 +1,104 @@
+r"""
+Clip Poster — batch post short clips to IG Reels / FB Reels.
+
+Input: folder C:\auto-post\clips\  (mp4 files + captions.json; keys must match
+filenames exactly, e.g. "clip01.mp4": "caption text").
+
+Flow (spec §2.5):
+    dry-run (default) -> prints what would happen, touches nothing
+    --live            -> upload_to_r2() -> public URL
+                          -> IG: InstagramAgent.post_reel(public_url)
+                          -> FB: multipart upload to {page}/video_reels
+
+Env needed for live: R2_* (upload), META_PAGE_TOKEN + META_PAGE_ID (FB),
+META_PAGE_TOKEN + IG_USER_ID (IG).
 """
-Clip Poster — batch post short clips to TikTok / IG Reels / FB Reels / YouTube Shorts
-Input: folder C:\auto-post\clips\  (mp4 files + captions.json)
-"""
-import os, json, argparse, httpx, asyncio
+import asyncio
+import json
+import sys
 from pathlib import Path
 
-CLIPS_DIR = Path(__file__).parent.parent.parent / "clips"
+import httpx
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))  # enable `backend.*` imports when run as a script
+
+CLIPS_DIR = Path(__file__).resolve().parent.parent / "clips"
 CAPTIONS = CLIPS_DIR / "captions.json"
 
-async def post_to_ig_reel(video_url: str, caption: str):
+
+async def post_to_ig_reel(video_url: str, caption: str) -> dict:
     from backend.agents.social.instagram_agent import InstagramAgent
+
     ag = InstagramAgent()
     return await ag.post_reel(video_url, caption)
 
-async def post_to_fb_reel(video_path: Path, caption: str):
-    token = os.getenv("META_PAGE_TOKEN","")
-    page_id = os.getenv("META_PAGE_ID","")
-    if not token or not page_id: return {"ok": False, "reason": "META_PAGE_TOKEN/PAGE_ID not set"}
+
+async def post_to_fb_reel(video_path: Path, caption: str) -> dict:
+    token = __import__("os").getenv("META_PAGE_TOKEN", "")
+    page_id = __import__("os").getenv("META_PAGE_ID", "")
+    if not token or not page_id:
+        return {"ok": False, "reason": "META_PAGE_TOKEN/PAGE_ID not set"}
     url = f"https://graph.facebook.com/v21.0/{page_id}/video_reels"
-    async with httpx.AsyncClient(timeout=60) as c:
-        # Use resumable upload — simplified single shot
+    async with httpx.AsyncClient(timeout=120) as c:
         with open(video_path, "rb") as f:
-            r = await c.post(url, params={"access_token": token, "description": caption}, files={"video": f})
+            r = await c.post(
+                url,
+                params={"access_token": token, "description": caption},
+                files={"video": f},
+            )
             return r.json()
 
-def load_captions():
-    if CAPTIONS.exists(): return json.loads(CAPTIONS.read_text(encoding="utf-8"))
+
+def load_captions() -> dict:
+    if CAPTIONS.exists():
+        return json.loads(CAPTIONS.read_text(encoding="utf-8"))
     return {}
 
-async def batch_post(dry_run=True):
+
+async def _publish_one(mp4: Path, caption: str) -> dict:
+    """Live path for one clip: R2 upload -> IG reel + FB reel."""
+    from backend.services.media_service import upload_to_r2
+
+    public_url = upload_to_r2(mp4)
+    print(f"  uploaded -> {public_url}")
+    results: dict = {"public_url": public_url}
+    results["ig"] = await post_to_ig_reel(public_url, caption)
+    results["fb"] = await post_to_fb_reel(mp4, caption)
+    return results
+
+
+async def batch_post(dry_run: bool = True) -> int:
     caps = load_captions()
-    for mp4 in sorted(CLIPS_DIR.glob("*.mp4")):
+    mp4s = sorted(CLIPS_DIR.glob("*.mp4")) if CLIPS_DIR.is_dir() else []
+    if not mp4s:
+        print(f"no .mp4 files in {CLIPS_DIR} — nothing to do")
+        return 0
+    failures = 0
+    for mp4 in mp4s:
         cap = caps.get(mp4.name, f"Clip {mp4.stem} #autopost")
-        print(f"[{'DRY' if dry_run else 'LIVE'}] {mp4.name} -> {cap[:60]}")
-        if not dry_run:
-            # TODO: upload to public URL first, then call IG/FB APIs
-            print("  -> would publish (implement upload_to_cdn first)")
+        mode = "DRY" if dry_run else "LIVE"
+        print(f"[{mode}] {mp4.name} -> {cap[:60]}")
+        if dry_run:
+            continue
+        try:
+            res = await _publish_one(mp4, cap)
+            print(f"  result: {res}")
+        except Exception as exc:  # noqa: BLE001 — isolate per-file failures
+            failures += 1
+            print(f"  FAILED: {exc}")
+    if failures:
+        print(f"SUMMARY: {failures}/{len(mp4s)} clips failed")
+        return 1
+    print(f"SUMMARY: {len(mp4s)} clips processed")
+    return 0
+
 
 if __name__ == "__main__":
+    import argparse
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true", help="actually publish")
     args = ap.parse_args()
-    asyncio.run(batch_post(dry_run=not args.live))
+    sys.exit(asyncio.run(batch_post(dry_run=not args.live)))

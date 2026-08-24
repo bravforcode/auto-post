@@ -9,8 +9,8 @@ from typing import Any
 
 import httpx
 
-from app.config import settings
-from app.core.agent_identity import AgentCapability, PlatformType, identity_manager
+from backend.app.config import settings
+from backend.app.core.agent_identity import AgentCapability, PlatformType, identity_manager
 
 from .base_social_agent import BaseSocialAgent, SocialMessage, SocialResponse
 
@@ -430,7 +430,7 @@ class LineAgent(BaseSocialAgent):
     ):
         """บันทึกกิจกรรมลง Obsidian"""
         try:
-            from app.integrations.obsidian import get_obsidian
+            from backend.app.integrations.obsidian import get_obsidian
 
             obsidian = await get_obsidian()
 

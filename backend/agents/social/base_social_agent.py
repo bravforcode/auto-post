@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from app.core.agent_identity import AgentCapability, AgentIdentity, AgentType, identity_manager
+from backend.app.core.agent_identity import AgentCapability, AgentIdentity, AgentType, identity_manager
 
 logger = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ class BaseSocialAgent(ABC):
     async def _generate_ai_response(self, message: SocialMessage) -> SocialResponse:
         """ใช้ LLM สร้างการตอบกลับ (override ได้)"""
         # ส่งต่อให้ LLM client
-        from app.core.llm import llm_client
+        from backend.app.core.llm import llm_client
 
         try:
             system_prompt = f"""คุณคือ {self.agent_name} - {self.bio}
@@ -174,7 +174,7 @@ class BaseSocialAgent(ABC):
     async def broadcast_to_agents(self, message: str, target_platforms: list[str] | None = None):
         """ส่งข้อความไปยัง Agents อื่นๆ"""
         # ส่งผ่าน message bus
-        from app.core.enhanced_message_bus import AgentMessage, message_bus
+        from backend.app.core.enhanced_message_bus import AgentMessage, message_bus
 
         await message_bus.publish(
             "agent_communication",
@@ -197,7 +197,7 @@ class BaseSocialAgent(ABC):
         เจรจาให้ Agent อื่นช่วยทำงาน
         ส่ง request และรอรับ response
         """
-        from app.core.enhanced_message_bus import AgentMessage, message_bus
+        from backend.app.core.enhanced_message_bus import AgentMessage, message_bus
 
         negotiation_id = f"nego_{asyncio.get_event_loop().time()}"
 

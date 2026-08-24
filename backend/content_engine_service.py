@@ -6,8 +6,8 @@ import re
 from decimal import Decimal
 from typing import Any
 
-from app.ai.client import AIClient
-from app.ai.models import ChatMessage, MessageRole
+from backend.app.ai.client import AIClient
+from backend.app.ai.models import ChatMessage, MessageRole
 
 # ---------------------------------------------------------------------------
 # Keyword research templates (programmatic SEO)

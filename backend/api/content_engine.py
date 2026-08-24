@@ -9,17 +9,17 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.database import get_db
-from app.middleware.auth import get_current_user_from_token
-from app.models.content_engine import (
+from backend.app.database import get_db
+from backend.app.auth import get_current_user_from_token
+from backend.models.content_engine import (
     AffiliateClick,
     AffiliateProgram,
     ContentArticle,
     ContentKeyword,
     RevenueSnapshot,
 )
-from app.models.user import User
-from app.schemas.content_engine import (
+from backend.models.user import User
+from backend.models.schemas_content_engine import (
     AffiliateClickList,
     AffiliateClickOut,       # Fix: was missing → NameError in list_affiliate_clicks
     AffiliateProgramCreate,
@@ -352,31 +352,40 @@ async def list_revenue_snapshots(
 # =============================================================================
 @router.get("/stats")
 async def get_stats(db: DbSession) -> dict:
-    """Unified stats endpoint. All DB queries run in parallel via asyncio.gather."""
+    """Unified stats endpoint.
+
+    NOTE: queries run SEQUENTIALLY on purpose — SQLAlchemy AsyncSession forbids
+    concurrent operations; the previous asyncio.gather over 9 db.scalar() calls
+    risks InvalidRequestError ("session is provisioning a new connection").
+    """
     now = datetime.now(UTC)
     thirty_days_ago = now - timedelta(days=30)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    (
-        total_keywords,
-        pending_keywords,
-        draft_articles,
-        approved_articles,
-        published_articles,
-        articles_today,
-        active_programs,
-        clicks_30d,
-        revenue_30d,
-    ) = await asyncio.gather(
-        db.scalar(select(func.count(ContentKeyword.id))),
-        db.scalar(select(func.count(ContentKeyword.id)).where(ContentKeyword.status == "pending")),
-        db.scalar(select(func.count(ContentArticle.id)).where(ContentArticle.status == "draft")),
-        db.scalar(select(func.count(ContentArticle.id)).where(ContentArticle.status == "approved")),
-        db.scalar(select(func.count(ContentArticle.id)).where(ContentArticle.status == "published")),
-        db.scalar(select(func.count(ContentArticle.id)).where(ContentArticle.created_at >= today_start)),
-        db.scalar(select(func.count(AffiliateProgram.id)).where(AffiliateProgram.status == "active")),
-        db.scalar(select(func.count(AffiliateClick.id)).where(AffiliateClick.clicked_at >= thirty_days_ago)),
-        db.scalar(select(func.sum(RevenueSnapshot.total_revenue)).where(RevenueSnapshot.date >= thirty_days_ago)),
+    total_keywords = await db.scalar(select(func.count(ContentKeyword.id)))
+    pending_keywords = await db.scalar(
+        select(func.count(ContentKeyword.id)).where(ContentKeyword.status == "pending")
+    )
+    draft_articles = await db.scalar(
+        select(func.count(ContentArticle.id)).where(ContentArticle.status == "draft")
+    )
+    approved_articles = await db.scalar(
+        select(func.count(ContentArticle.id)).where(ContentArticle.status == "approved")
+    )
+    published_articles = await db.scalar(
+        select(func.count(ContentArticle.id)).where(ContentArticle.status == "published")
+    )
+    articles_today = await db.scalar(
+        select(func.count(ContentArticle.id)).where(ContentArticle.created_at >= today_start)
+    )
+    active_programs = await db.scalar(
+        select(func.count(AffiliateProgram.id)).where(AffiliateProgram.status == "active")
+    )
+    clicks_30d = await db.scalar(
+        select(func.count(AffiliateClick.id)).where(AffiliateClick.clicked_at >= thirty_days_ago)
+    )
+    revenue_30d = await db.scalar(
+        select(func.sum(RevenueSnapshot.total_revenue)).where(RevenueSnapshot.date >= thirty_days_ago)
     )
 
     return {
@@ -418,7 +427,7 @@ async def trigger_generation(db: DbSession, req: GenerateRequest) -> dict:
     Setting 'draft' here would make the Redis lock check in the task see an
     unexpected state and behave unpredictably.
     """
-    from app.tasks.content_engine_tasks import generate_article_task
+    from backend.app.tasks.content_engine_tasks import generate_article_task
 
     if req.keyword_id:
         kw = await db.get(ContentKeyword, str(req.keyword_id))
@@ -446,7 +455,7 @@ async def trigger_generation(db: DbSession, req: GenerateRequest) -> dict:
 @router.post("/publish", status_code=202)
 async def trigger_publish(db: DbSession, req: PublishRequest) -> dict:
     """Queue a publish job for an approved article."""
-    from app.tasks.content_engine_tasks import publish_article_task
+    from backend.app.tasks.content_engine_tasks import publish_article_task
 
     article = await db.get(ContentArticle, str(req.article_id))
     if article is None:

@@ -5,17 +5,17 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from app.config import settings
-from app.database import AsyncSessionLocal
-from app.models.content_engine import ContentArticle, ContentKeyword
-from app.services.content_engine_service import (
+from backend.app.config import settings
+from backend.app.database import AsyncSessionLocal
+from backend.models.content_engine import ContentArticle, ContentKeyword
+from backend.content_engine_service import (
     compute_content_hash,
     generate_full_article,
     generate_keyword_batch,
 )
-from app.tasks.base import execute_managed_async_task
-from app.tasks.celery_app import celery_app
-from app.tasks.queues import DEFAULT_QUEUE
+from backend.app.tasks.base import execute_managed_async_task
+from backend.app.tasks.celery_app import celery_app
+from backend.app.tasks.queues import DEFAULT_QUEUE
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +33,7 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
     """
     # ── Redis Lock: prevent duplicate generation across Celery workers ──────
     try:
-        from app.core.redis import redis_client as _redis_factory
+        from backend.app.core.redis import redis_client as _redis_factory
         _redis = await _redis_factory.get_client()
         lock_key = f"lock:content:generate:{keyword_id}"
         acquired = await _redis.set(lock_key, "1", nx=True, ex=600)  # 10 min TTL
@@ -59,7 +59,7 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
 
             # ── pgvector Duplicate Detection ────────────────────────────────
             try:
-                from app.services.vector_search import is_duplicate_article
+                from backend.app.services.vector_search import is_duplicate_article
                 is_dup = await is_duplicate_article(kw.keyword, kw.site)
                 if is_dup:
                     kw.status = "archived"

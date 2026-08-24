@@ -11,3 +11,16 @@
 [2026-08-24T20:03:17.152Z] [INFO] Worker map deferred: Memory too low: 2.5% free
 [2026-08-24T20:05:17.153Z] [INFO] Worker audit deferred: Memory too low: 1.5% free
 [2026-08-24T20:07:17.148Z] [INFO] Worker optimize deferred: Memory too low: 1.8% free
+[2026-08-24T20:09:17.144Z] [INFO] Worker consolidate deferred: Memory too low: 1.4% free
+[2026-08-24T20:11:17.146Z] [INFO] Worker testgaps deferred: Memory too low: 2.2% free
+[2026-08-24T20:13:17.147Z] [INFO] Worker backup deferred: Memory too low: 3.3% free
+[2026-08-24T20:15:17.153Z] [INFO] Worker harness deferred: Memory too low: 2.5% free
+[2026-08-24T20:15:17.247Z] [INFO] Worker audit deferred: Memory too low: 2.5% free
+[2026-08-24T20:18:17.177Z] [INFO] Worker map deferred: Memory too low: 0.5% free
+[2026-08-24T20:22:17.163Z] [INFO] Worker optimize deferred: Memory too low: 3.0% free
+[2026-08-24T20:25:17.258Z] [INFO] Worker audit deferred: Memory too low: 2.8% free
+[2026-08-24T20:31:17.222Z] [INFO] Worker testgaps deferred: Memory too low: 1.6% free
+[2026-08-24T20:33:17.223Z] [INFO] Worker map deferred: Memory too low: 2.1% free
+[2026-08-24T20:35:17.291Z] [INFO] Worker audit deferred: Memory too low: 0.9% free
+[2026-08-24T20:37:17.182Z] [INFO] Worker optimize deferred: Memory too low: 5.0% free
+[2026-08-24T20:39:17.152Z] [INFO] Worker consolidate deferred: Memory too low: 3.3% free

@@ -1,0 +1,127 @@
+"""
+Standalone settings — spec §1: "รวม META_* + FACEBOOK_* ให้เป็น META_* เดียว".
+
+Legacy consumers (backend/agents/social/*) read UPPERCASE attributes via
+getattr(settings, "FACEBOOK_ACCESS_TOKEN", None) — the uppercase @property
+bridge below feeds them from the unified META_*/LINE_* env fields WITHOUT
+touching agent files (spec §6 does not list social agents as modified).
+"""
+import os
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _parse_webhook_map(raw: str) -> dict[str, str]:
+    """'site_a=https://x,site_b=https://y' -> {'site_a': 'https://x', ...}"""
+    out: dict[str, str] = {}
+    for part in raw.split(","):
+        part = part.strip()
+        if "=" in part:
+            k, _, v = part.partition("=")
+            out[k.strip()] = v.strip()
+    return out
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    # --- App ---
+    env: str = "development"
+    port: int = 8000
+    dashboard_url: str = "https://bravos.ai"
+
+    # --- Meta (unified naming — automation/ + agents both use these) ---
+    meta_page_token: str = ""
+    meta_page_id: str = ""
+    meta_access_token: str = ""
+    meta_ad_account_id: str = ""
+    ig_user_id: str = ""
+
+    # --- LINE (no META equivalent — kept as-is) ---
+    line_channel_id: str | None = None
+    line_channel_secret: str | None = None
+    line_channel_access_token: str | None = None
+    line_admin_user_id: str | None = None
+    line_agent_enabled: bool = False
+
+    # --- Auth (JWT) ---
+    jwt_secret: str = ""  # empty + development => open mode (local dev only)
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 60 * 12
+
+    # --- Infra ---
+    database_url: str = ""
+    redis_url: str = "redis://localhost:6379/0"
+    celery_broker_url: str = "redis://localhost:6379/1"
+    celery_result_backend: str = "redis://localhost:6379/2"
+
+    # --- AI ---
+    openai_api_key: str = ""
+    anthropic_api_key: str = ""
+
+    # --- Publish webhooks: SITE_REBUILD_WEBHOOKS=site_a=https://...,site_b=... ---
+    site_rebuild_webhooks: str = ""
+
+    # --- R2 / S3 media upload (spec §2.5 MediaService.upload_to_r2) ---
+    r2_account_id: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = ""
+    r2_public_base_url: str = ""
+
+    # ---- legacy-name bridges (agents read these via getattr) ----
+    @property
+    def FACEBOOK_APP_ID(self) -> str | None:
+        return None  # not needed for posting; explicit None keeps agents disabled-safe
+
+    @property
+    def FACEBOOK_APP_SECRET(self) -> str | None:
+        return None
+
+    @property
+    def FACEBOOK_ACCESS_TOKEN(self) -> str | None:
+        return self.meta_page_token or self.meta_access_token or None
+
+    @property
+    def FACEBOOK_PAGE_ID(self) -> str | None:
+        return self.meta_page_id or None
+
+    @property
+    def FACEBOOK_AGENT_ENABLED(self) -> bool:
+        return bool(self.FACEBOOK_ACCESS_TOKEN and self.FACEBOOK_PAGE_ID)
+
+    @property
+    def LINE_CHANNEL_ID(self) -> str | None:  # noqa: N802 - legacy contract
+        return self.line_channel_id or None
+
+    @property
+    def LINE_CHANNEL_SECRET(self) -> str | None:  # noqa: N802
+        return self.line_channel_secret or None
+
+    @property
+    def LINE_CHANNEL_ACCESS_TOKEN(self) -> str | None:  # noqa: N802
+        return self.line_channel_access_token or None
+
+    @property
+    def LINE_ADMIN_USER_ID(self) -> str | None:  # noqa: N802
+        return self.line_admin_user_id or None
+
+    @property
+    def LINE_AGENT_ENABLED(self) -> bool:  # noqa: N802
+        return self.line_agent_enabled
+
+    @property
+    def DASHBOARD_URL(self) -> str:  # noqa: N802
+        return self.dashboard_url
+
+    @property
+    def SITE_REBUILD_WEBHOOK_MAP(self) -> dict[str, str]:  # noqa: N802
+        return _parse_webhook_map(self.site_rebuild_webhooks)
+
+
+settings = Settings()

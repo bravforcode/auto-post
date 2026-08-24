@@ -1,0 +1,115 @@
+r"""
+Auto-Post standalone API entrypoint (spec §1 Goal: "รันเองได้ โดยไม่ต้อง clone graxia os").
+
+Run (from repo root):
+    .\venv\Scripts\python.exe -m uvicorn backend.main:app --reload --port 8000
+
+Tables created at startup: the 6 content-engine tables + users + opportunities.
+`content_drafts` is EXCLUDED — it has FKs to contacts/submissions whose models
+were not extracted from graxia os (create_all would fail on unresolved FKs).
+"""
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from backend.app.auth import ALL_ROLES, create_access_token
+from backend.app.config import settings
+from backend.app.database import Base, engine
+from backend.api.content_engine import router as content_router
+from backend.models.content_engine import (
+    AffiliateClick,
+    AffiliateProgram,
+    ContentArticle,
+    ContentKeyword,
+    RevenueSnapshot,
+)
+from backend.models.opportunity import Opportunity
+from backend.models.user import User
+
+logger = logging.getLogger(__name__)
+
+# Explicit table list — deterministic, skips content_drafts (dangling FKs).
+_STARTUP_TABLES = [
+    User.__table__,
+    Opportunity.__table__,
+    ContentKeyword.__table__,
+    ContentArticle.__table__,
+    AffiliateProgram.__table__,
+    AffiliateClick.__table__,
+    RevenueSnapshot.__table__,
+]
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    async with engine.begin() as conn:
+        for table in _STARTUP_TABLES:
+            await conn.run_sync(Base.metadata.create_all, tables=[table])
+    logger.info("startup: ensured %d tables", len(_STARTUP_TABLES))
+    yield
+
+
+app = FastAPI(
+    title="Auto-Post API",
+    version="1.0.0-standalone",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # dev; tighten via env when deploying
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(content_router, prefix="/api/v1")
+
+
+@app.get("/healthz")
+async def healthz() -> dict:
+    return {
+        "ok": True,
+        "env": settings.env,
+        "auth": "open-dev" if not settings.jwt_secret else "jwt",
+        "database": str(engine.url).split("@")[-1],  # never leak credentials
+    }
+
+
+# --- token issuance (spec §2.1) --------------------------------------------
+from pydantic import BaseModel, EmailStr  # noqa: E402
+
+
+class TokenRequest(BaseModel):
+    email: str
+    role: str = "viewer"
+
+
+@app.post("/api/v1/auth/token")
+async def issue_token(payload: TokenRequest) -> dict:
+    """Issue a JWT with a role claim.
+
+    Open mode (no JWT_SECRET + development): allowed — local dev convenience.
+    Strict mode: requires the request itself to carry a valid approver token
+    (only an existing approver can mint new identities).
+    """
+    if payload.role not in ALL_ROLES:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=422, detail=f"role must be one of {ALL_ROLES}")
+    if settings.jwt_secret:
+        # strict mode — self-service minting forbidden; identity lives upstream
+        from fastapi import HTTPException
+
+        raise HTTPException(
+            status_code=403,
+            detail="strict mode: tokens are issued by your identity provider "
+            "(share JWT_SECRET with graxia os); this endpoint only works in open mode",
+        )
+    if settings.env != "development":
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=403, detail="token issuance disabled outside development")
+    return {"access_token": create_access_token(payload.email, payload.role), "role": payload.role}

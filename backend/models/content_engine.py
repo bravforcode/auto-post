@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID as UUIDType
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -20,7 +21,12 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 from pgvector.sqlalchemy import Vector
 
-from .base import Base
+from backend.app.database import Base
+
+# SQLite-safe variants: JSONB/Vector DDL compiles only on Postgres; local dev
+# fallback (sqlite+aiosqlite) stores JSON instead. Postgres behaviour unchanged.
+JSONB_SAFE = JSONB().with_variant(JSON(), "sqlite")
+VECTOR_1536_SAFE = Vector(1536).with_variant(JSON(), "sqlite")
 
 
 SITE_A = "site_a"  # EN: AI Tools / Make Money
@@ -123,7 +129,7 @@ class ContentArticle(Base):
     meta_title: Mapped[str | None] = mapped_column(String(120))
     meta_description: Mapped[str | None] = mapped_column(String(300))
     target_keyword: Mapped[str | None] = mapped_column(String(500))
-    secondary_keywords: Mapped[list[str] | None] = mapped_column(JSONB, default=list)
+    secondary_keywords: Mapped[list[str] | None] = mapped_column(JSONB_SAFE, default=list)
     schema_type: Mapped[str | None] = mapped_column(String(50), default="Article")
 
     # Content body (stored as MDX or plain markdown)
@@ -133,7 +139,7 @@ class ContentArticle(Base):
     reading_time: Mapped[int | None] = mapped_column(Integer)
 
     # Affiliate products referenced in article
-    affiliate_programs_used: Mapped[list[str] | None] = mapped_column(JSONB, default=list)
+    affiliate_programs_used: Mapped[list[str] | None] = mapped_column(JSONB_SAFE, default=list)
 
     # Performance (updated by scrapers/analytics sync)
     views_total: Mapped[int] = mapped_column(Integer, default=0)
@@ -163,7 +169,7 @@ class ContentArticle(Base):
     # vector(1536) — compatible with text-embedding-3-small and similar 1536-dim models
     # Requires pgvector extension (enabled in 005_pgvector migration)
     # Use <=> operator for cosine similarity in is_duplicate_article()
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(1536))
+    embedding: Mapped[list[float] | None] = mapped_column(VECTOR_1536_SAFE)
 
     # Metadata
     generation_model: Mapped[str | None] = mapped_column(String(100))
@@ -223,7 +229,7 @@ class AffiliateProgram(Base):
     revenue_30d: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"))
 
     # Keywords that trigger auto-injection for this program
-    trigger_keywords: Mapped[list[str] | None] = mapped_column(JSONB, default=list)
+    trigger_keywords: Mapped[list[str] | None] = mapped_column(JSONB_SAFE, default=list)
     cta_text: Mapped[str | None] = mapped_column(String(500))
     cta_text_th: Mapped[str | None] = mapped_column(String(500))
 

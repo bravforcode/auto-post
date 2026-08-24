@@ -11,8 +11,8 @@ from typing import Any
 
 import httpx
 
-from app.config import settings
-from app.core.agent_identity import AgentCapability, PlatformType, identity_manager
+from backend.app.config import settings
+from backend.app.core.agent_identity import AgentCapability, PlatformType, identity_manager
 
 from .base_social_agent import BaseSocialAgent, SocialMessage, SocialResponse
 
@@ -62,7 +62,7 @@ class FacebookAgent(BaseSocialAgent):
         self.page_id = getattr(settings, "FACEBOOK_PAGE_ID", None)
 
         self.enabled = getattr(settings, "FACEBOOK_AGENT_ENABLED", False)
-        self.base_url = "https://graph.facebook.com/v18.0"
+        self.base_url = "https://graph.facebook.com/v21.0"  # unified per spec §1
 
         self._client: httpx.AsyncClient | None = None
         self._webhook_handlers: list[Callable] = []
@@ -91,7 +91,7 @@ class FacebookAgent(BaseSocialAgent):
         self.rent_keywords = ["เช่า", "Rent"]
 
         # Initialize Scraper
-        from app.scrapers.facebook import FacebookScraper
+        from backend.app.scrapers.facebook import FacebookScraper
         self.scraper = FacebookScraper(target_groups=self.target_groups)
 
     async def initialize(self):
@@ -320,7 +320,7 @@ class FacebookAgent(BaseSocialAgent):
     ):
         """บันทึกกิจกรรมลง Obsidian"""
         try:
-            from app.integrations.obsidian import get_obsidian
+            from backend.app.integrations.obsidian import get_obsidian
 
             obsidian = await get_obsidian()
 
@@ -385,8 +385,8 @@ class FacebookAgent(BaseSocialAgent):
                 
             # 2. Save to database (Opportunities)
             from sqlalchemy import select
-            from app.database import AsyncSessionLocal
-            from app.models.opportunity import Opportunity
+            from backend.app.database import AsyncSessionLocal
+            from backend.models.opportunity import Opportunity
             
             new_count = 0
             async with AsyncSessionLocal() as db:
