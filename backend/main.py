@@ -26,6 +26,7 @@ from backend.models.content_engine import (
     RevenueSnapshot,
 )
 from backend.models.opportunity import Opportunity
+from backend.models.social import ApprovalAuditLog, ReelQueueItem, SocialPost
 from backend.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ _STARTUP_TABLES = [
     AffiliateProgram.__table__,
     AffiliateClick.__table__,
     RevenueSnapshot.__table__,
+    SocialPost.__table__,
+    ReelQueueItem.__table__,
+    ApprovalAuditLog.__table__,
 ]
 
 

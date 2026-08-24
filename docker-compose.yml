@@ -1,0 +1,32 @@
+# Auto-Post standalone dev infra (spec §1 Infra)
+# Usage:  docker compose up -d
+# Provides Postgres+pgvector and Redis so the API/Celery run without Supabase.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: auto_post
+      POSTGRES_PASSWORD: auto_post
+      POSTGRES_DB: auto_post
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auto_post"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

@@ -160,6 +160,7 @@ class ContentArticle(Base):
 
     # Workflow state
     status: Mapped[str] = mapped_column(String(20), default=STATUS_DRAFT, index=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # spec §2.2 Schedule flow
     needs_refresh: Mapped[bool] = mapped_column(Boolean, default=False)
     reviewed_by: Mapped[str | None] = mapped_column(String(255))
     review_notes: Mapped[str | None] = mapped_column(Text)

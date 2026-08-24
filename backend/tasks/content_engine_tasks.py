@@ -1,7 +1,9 @@
 """Celery tasks for the content engine pipeline."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 from datetime import UTC, datetime
 from typing import Any
 
@@ -293,3 +295,133 @@ def seed_keywords_task(site: str) -> dict[str, Any]:
         queue=DEFAULT_QUEUE,
         coroutine_factory=lambda: _seed_keywords(site),
     )
+
+
+# =============================================================================
+# Social / Reels publish tasks (spec §2.4 Auto-Publish Engine — new)
+# =============================================================================
+async def _publish_social(post_id: str) -> dict[str, Any]:
+    """social_posts: approved -> published via meta_poster.post_to_page (FB) or
+    queued-for-manual (tiktok — no TikTok API creds in this build)."""
+    import os
+
+    from sqlalchemy import select
+
+    from backend.models.social import SocialPost
+
+    async with AsyncSessionLocal() as session:
+        row = await session.get(SocialPost, post_id)
+        if row is None:
+            return {"status": "error", "reason": "social_post not found"}
+        if row.status != "approved":
+            raise ValueError(f"SocialPost must be approved before publishing (current: '{row.status}')")
+        if row.channel == "facebook":
+            from automation.meta_poster import post_to_page
+
+            result = post_to_page(row.body)
+            if result.get("ok"):
+                row.status = "published"
+                row.published_at = datetime.now(UTC)
+                resp = result.get("response") or {}
+                row.meta_post_id = str(resp.get("id", "")) or None
+            else:
+                row.status = "failed"
+                row.error_message = json.dumps(result)[:500]
+            await session.commit()
+            return {"status": row.status, "result": result}
+        # tiktok: no upload API in standalone build — mark for manual posting
+        row.error_message = "tiktok auto-publish not available; post manually"
+        await session.commit()
+        return {"status": "manual_required", "channel": "tiktok"}
+
+
+async def _publish_reel(reel_id: str) -> dict[str, Any]:
+    """reels_queue: pending/ready -> published. R2 upload -> IG reel + FB reel."""
+    from pathlib import Path
+
+    from backend.models.social import ReelQueueItem
+    from backend.services.media_service import upload_to_r2
+
+    async with AsyncSessionLocal() as session:
+        row = await session.get(ReelQueueItem, reel_id)
+        if row is None:
+            return {"status": "error", "reason": "reel not found"}
+        if row.status not in ("pending", "ready"):
+            raise ValueError(f"Reel not publishable (current: '{row.status}')")
+        try:
+            row.status = "uploading"
+            await session.commit()
+            public_url = row.public_url or upload_to_r2(Path(row.clip_path))
+            row.public_url = public_url
+
+            ig_result: dict[str, Any] = {}
+            fb_result: dict[str, Any] = {}
+            if os.getenv("IG_USER_ID"):
+                from backend.agents.social.instagram_agent import InstagramAgent
+
+                ig_result = await InstagramAgent().post_reel(public_url, row.caption)
+                row.ig_media_id = ig_result.get("id")
+            if os.getenv("META_PAGE_TOKEN") and os.getenv("META_PAGE_ID"):
+                import httpx
+
+                r = await httpx.AsyncClient(timeout=120).post(
+                    f"https://graph.facebook.com/v21.0/{os.getenv('META_PAGE_ID')}/video_reels",
+                    params={"access_token": os.getenv("META_PAGE_TOKEN"), "description": row.caption},
+                    files={"video": open(row.clip_path, "rb")},
+                )
+                fb_result = r.json()
+                row.fb_reel_id = fb_result.get("id")
+
+            if not ig_result and not fb_result:
+                row.status = "ready"  # uploaded but no credentials to publish
+                row.error_message = "uploaded to R2; no IG/FB credentials set"
+            else:
+                row.status = "published"
+                row.published_at = datetime.now(UTC)
+            await session.commit()
+            return {"status": row.status, "ig": ig_result, "fb": fb_result}
+        except Exception as exc:
+            row.status = "failed"
+            row.error_message = str(exc)[:500]
+            await session.commit()
+            raise
+
+
+@celery_app.task(
+    name="tasks.content_engine.publish_social",
+    queue=DEFAULT_QUEUE,
+    bind=True,
+    max_retries=3,
+    default_retry_delay=60,
+)
+def publish_social_task(self, post_id: str) -> dict[str, Any]:
+    """Publish an approved social post (spec §2.4)."""
+    try:
+        return execute_managed_async_task(
+            task_name="content_engine.publish_social",
+            queue=DEFAULT_QUEUE,
+            coroutine_factory=lambda: _publish_social(post_id),
+        )
+    except Exception as exc:
+        logger.warning("Social publish failed for %s: %s", post_id, exc)
+        raise self.retry(exc=exc, countdown=60)
+
+
+@celery_app.task(
+    name="tasks.content_engine.publish_reel",
+    queue=DEFAULT_QUEUE,
+    bind=True,
+    max_retries=2,
+    default_retry_delay=60,
+)
+def publish_reel_task(self, reel_id: str) -> dict[str, Any]:
+    """Publish a queued reel: R2 upload -> IG/FB (spec §2.4)."""
+    try:
+        return execute_managed_async_task(
+            task_name="content_engine.publish_reel",
+            queue=DEFAULT_QUEUE,
+            coroutine_factory=lambda: _publish_reel(reel_id),
+        )
+    except Exception as exc:
+        logger.warning("Reel publish failed for %s: %s", reel_id, exc)
+        raise self.retry(exc=exc, countdown=60)

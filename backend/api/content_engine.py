@@ -10,7 +10,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.database import get_db
-from backend.app.auth import get_current_user_from_token
+from backend.app.auth import Principal, get_current_user_from_token, require_role
 from backend.models.content_engine import (
     AffiliateClick,
     AffiliateProgram,
@@ -18,6 +18,7 @@ from backend.models.content_engine import (
     ContentKeyword,
     RevenueSnapshot,
 )
+from backend.models.social import ApprovalAuditLog
 from backend.models.user import User
 from backend.models.schemas_content_engine import (
     AffiliateClickList,
@@ -42,7 +43,33 @@ from backend.models.schemas_content_engine import (
 
 router = APIRouter(prefix="/content", tags=["content_engine"])
 DbSession = Annotated[AsyncSession, Depends(get_db)]
-CurrentUser = Annotated[User, Depends(get_current_user_from_token)]
+CurrentUser = Annotated[Principal, Depends(get_current_user_from_token)]
+ApproverUser = Annotated[Principal, Depends(require_role("approver"))]
+
+
+async def _audit(
+    db: AsyncSession,
+    *,
+    entity_type: str,
+    entity_id: str,
+    action: str,
+    from_status: str | None,
+    to_status: str | None,
+    actor_email: str | None,
+    review_notes: str | None = None,
+) -> None:
+    """Spec §2.1: every mutation writes approval_audit_log."""
+    db.add(
+        ApprovalAuditLog(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            action=action,
+            from_status=from_status,
+            to_status=to_status,
+            actor_email=actor_email,
+            review_notes=review_notes,
+        )
+    )
 
 
 # =============================================================================
@@ -188,16 +215,28 @@ async def patch_article(article_id: UUID, db: DbSession, payload: ContentArticle
 async def approve_article(
     article_id: UUID,
     db: DbSession,
-    current_user: CurrentUser,
+    current_user: ApproverUser,
     payload: ApproveArticlePayload | None = None,
 ) -> ContentArticleOut:
     row = await db.get(ContentArticle, str(article_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
+    # Spec §2.3: only draft|review -> approved
+    if row.status not in ("draft", "review"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only draft|review articles can be approved (current: '{row.status}')",
+        )
+    from_status = row.status
     row.status = "approved"
     row.reviewed_by = current_user.email  # Fixed: was hardcoded "system"
     if payload and payload.review_notes:
         row.review_notes = payload.review_notes
+    await _audit(
+        db, entity_type="article", entity_id=str(article_id), action="approve",
+        from_status=from_status, to_status="approved",
+        actor_email=current_user.email, review_notes=payload.review_notes if payload else None,
+    )
     await db.commit()
     await db.refresh(row)
     return ContentArticleOut.model_validate(row)
@@ -207,23 +246,31 @@ async def approve_article(
 async def reject_article(
     article_id: UUID,
     db: DbSession,
-    current_user: CurrentUser,
+    current_user: ApproverUser,
     payload: ApproveArticlePayload | None = None,
 ) -> ContentArticleOut:
+    # Spec §4 validation: review_notes required on reject
+    if not payload or not payload.review_notes:
+        raise HTTPException(status_code=400, detail="review_notes is required on reject")
     row = await db.get(ContentArticle, str(article_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
+    from_status = row.status
     row.status = "archived"
     row.reviewed_by = current_user.email  # Fixed: was hardcoded "system"
-    if payload and payload.review_notes:
-        row.review_notes = f"Rejected: {payload.review_notes}"
+    row.review_notes = f"Rejected: {payload.review_notes}"
+    await _audit(
+        db, entity_type="article", entity_id=str(article_id), action="reject",
+        from_status=from_status, to_status="archived",
+        actor_email=current_user.email, review_notes=payload.review_notes,
+    )
     await db.commit()
     await db.refresh(row)
     return ContentArticleOut.model_validate(row)
 
 
 @router.post("/articles/{article_id}/publish", response_model=ContentArticleOut)
-async def publish_article(article_id: UUID, db: DbSession) -> ContentArticleOut:
+async def publish_article(article_id: UUID, db: DbSession, current_user: ApproverUser) -> ContentArticleOut:
     row = await db.get(ContentArticle, str(article_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
@@ -235,6 +282,10 @@ async def publish_article(article_id: UUID, db: DbSession) -> ContentArticleOut:
         )
     row.status = "published"
     row.published_at = datetime.now(UTC)
+    await _audit(
+        db, entity_type="article", entity_id=str(article_id), action="publish",
+        from_status="approved", to_status="published", actor_email=current_user.email,
+    )
     await db.commit()
     await db.refresh(row)
     return ContentArticleOut.model_validate(row)
@@ -419,7 +470,7 @@ class PublishRequest(BaseModel):
 
 
 @router.post("/generate", status_code=202)
-async def trigger_generation(db: DbSession, req: GenerateRequest) -> dict:
+async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: ApproverUser) -> dict:
     """Queue an article generation job. Returns immediately (async Celery).
 
     Fix: status set to 'pending' (not 'draft') before dispatch so the Celery
@@ -453,7 +504,7 @@ async def trigger_generation(db: DbSession, req: GenerateRequest) -> dict:
 
 
 @router.post("/publish", status_code=202)
-async def trigger_publish(db: DbSession, req: PublishRequest) -> dict:
+async def trigger_publish(db: DbSession, req: PublishRequest, current_user: ApproverUser) -> dict:
     """Queue a publish job for an approved article."""
     from backend.app.tasks.content_engine_tasks import publish_article_task
 
