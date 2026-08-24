@@ -1,0 +1,31 @@
+{
+  "tasks": {
+    "task-1787601489208-ocy9rx": {
+      "taskId": "task-1787601489208-ocy9rx",
+      "type": "implementation",
+      "description": "session opencode-session-483fa1fe started",
+      "priority": "normal",
+      "status": "pending",
+      "progress": 0,
+      "assignedTo": [],
+      "tags": [],
+      "createdAt": "2026-08-24T19:58:09.208Z",
+      "startedAt": null,
+      "completedAt": null
+    },
+    "task-1787601791227-s5rt9b": {
+      "taskId": "task-1787601791227-s5rt9b",
+      "type": "implementation",
+      "description": "session opencode-session-483fa1fe started",
+      "priority": "normal",
+      "status": "pending",
+      "progress": 0,
+      "assignedTo": [],
+      "tags": [],
+      "createdAt": "2026-08-24T20:03:11.227Z",
+      "startedAt": null,
+      "completedAt": null
+    }
+  },
+  "version": "3.0.0"
+}
