@@ -48,9 +48,23 @@ _STARTUP_TABLES = [
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from sqlalchemy import inspect, text
+
     async with engine.begin() as conn:
         for table in _STARTUP_TABLES:
             await conn.run_sync(Base.metadata.create_all, tables=[table])
+        # Lightweight column migration: create_all never alters existing tables.
+        # Ensures columns added post-extraction (e.g. scheduled_at) exist on
+        # databases created by earlier builds.
+        def _add_missing(sync_conn):
+            insp = inspect(sync_conn)
+            existing = {c["name"] for c in insp.get_columns("content_articles")}
+            if "scheduled_at" not in existing:
+                sync_conn.execute(
+                    text("ALTER TABLE content_articles ADD COLUMN scheduled_at DATETIME")
+                )
+                logger.info("startup: added content_articles.scheduled_at")
+        await conn.run_sync(_add_missing)
     logger.info("startup: ensured %d tables", len(_STARTUP_TABLES))
     yield
 
