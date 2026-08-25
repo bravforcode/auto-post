@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _yt_common import consent_page_rejects_client  # noqa: E402
+from _yt_common import consent_page_rejects_client, classify_google_json, SA_REJECTION
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -62,7 +62,18 @@ def main() -> None:
     ap.add_argument("--client-id", default=os.getenv("YOUTUBE_CLIENT_ID", ""))
     ap.add_argument("--client-secret", default=os.getenv("YOUTUBE_CLIENT_SECRET", ""))
     ap.add_argument("--refresh-token", default=os.getenv("YOUTUBE_REFRESH_TOKEN", ""))
+    ap.add_argument("--client-json", default="", help="check a downloaded Google JSON instead")
     args = ap.parse_args()
+
+    if args.client_json:
+        kind, data = classify_google_json(args.client_json)
+        if kind == "service_account":
+            print("[FAIL] credential type: " + SA_REJECTION.format(email=data.get("client_email", "?")))
+            raise SystemExit(1)
+        if kind == "oauth_client" and not args.client_id:
+            args.client_id = data["client_id"]
+            args.client_secret = data["client_secret"]
+            print(f"[info] using OAuth client from JSON ({args.client_id[:28]}...)")
 
     # ── [1] env presence ────────────────────────────────────────────────
     have_key = bool(os.getenv("GOOGLE_API_KEY"))

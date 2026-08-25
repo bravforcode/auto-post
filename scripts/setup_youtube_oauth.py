@@ -22,7 +22,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import sys as _sys, os as _os
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
-from _yt_common import client_id_looks_valid, consent_page_rejects_client
+from _yt_common import (
+    SA_REJECTION,
+    classify_google_json,
+    client_id_looks_valid,
+    consent_page_rejects_client,
+)
 
 REDIRECT = "http://localhost:8765"
 SCOPE = "https://www.googleapis.com/auth/youtube.upload"
@@ -73,9 +78,24 @@ def preflight(client_id: str) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--client-id", required=True)
-    ap.add_argument("--client-secret", required=True)
+    ap.add_argument("--client-id", default="")
+    ap.add_argument("--client-secret", default="")
+    ap.add_argument("--client-json", default="", help="downloaded OAuth client_secret_*.json (preferred)")
     args = ap.parse_args()
+
+    if args.client_json:
+        kind, data = classify_google_json(args.client_json)
+        if kind == "service_account":
+            raise SystemExit("[preflight] " + SA_REJECTION.format(email=data.get("client_email", "?")))
+        if kind != "oauth_client" or not data.get("client_id"):
+            raise SystemExit(
+                "[preflight] not an OAuth client JSON. Expected the file downloaded from "
+                "Console -> Credentials -> your OAuth client (download icon). "
+                f"Got keys: {list(data)[:5]}"
+            )
+        args.client_id = data["client_id"]
+        args.client_secret = data["client_secret"]
+        print(f"[preflight] loaded OAuth client from JSON ({args.client_id[:28]}...)")
 
     preflight(args.client_id)
 

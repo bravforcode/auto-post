@@ -20,3 +20,25 @@ def test_consent_rejection_markers():
     assert consent_page_rejects_client('{"error": "invalid_client"}')
     assert not consent_page_rejects_client("<html>Sign in with Google</html>")
     assert not consent_page_rejects_client("")
+
+
+def test_classify_google_json(tmp_path):
+    from _yt_common import classify_google_json
+
+    sa = tmp_path / "gen-lang-client-x.json"
+    sa.write_text(
+        '{"type":"service_account","private_key":"-----BEGIN","client_email":"gen@proj.iam.gserviceaccount.com"}',
+        encoding="utf-8",
+    )
+    kind, data = classify_google_json(str(sa))
+    assert kind == "service_account" and data["type"] == "service_account"
+
+    oc = tmp_path / "client_secret_x.json"
+    oc.write_text(
+        '{"installed":{"client_id":"a.apps.googleusercontent.com","client_secret":"s"}}',
+        encoding="utf-8",
+    )
+    kind, data = classify_google_json(str(oc))
+    assert kind == "oauth_client" and data["client_id"].endswith(".apps.googleusercontent.com")
+
+    assert classify_google_json(str(tmp_path / "nope.json"))[0] == "unknown"
