@@ -155,3 +155,87 @@ async def test_init_failure_raises_with_status(monkeypatch, tmp_path):
     f.write_bytes(b"x")
     with pytest.raises(RuntimeError, match="403"):
         await _client().upload_file(f, title="t")
+
+
+@pytest.mark.anyio
+async def test_download_size_cap_aborts(monkeypatch):
+    """>max_bytes remote file must abort, not buffer forever."""
+    import backend.app.integrations.youtube as yt_mod
+
+    class _Resp:
+        def raise_for_status(self): pass
+        async def aiter_bytes(self, n):
+            yield b"x" * (1024 * 1024)
+
+    class _StreamCtx:
+        async def __aenter__(self): return _Resp()
+        async def __aexit__(self, *a): return False
+
+    class _AsyncClient:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        def stream(self, method, url): return _StreamCtx()
+
+    monkeypatch.setattr(yt_mod.httpx, "AsyncClient", _AsyncClient)
+    c = _client()
+    with pytest.raises(ValueError, match="byte cap"):
+        await c.download_to_temp("https://example.com/big.mp4", max_bytes=1024)
+
+
+@pytest.mark.anyio
+async def test_chunked_put_resumes_on_308(monkeypatch, tmp_path):
+    """Server answering 308+Range mid-upload must continue from confirmed offset."""
+    import backend.app.integrations.youtube as yt_mod
+
+    calls: list[dict] = []
+
+    class _InitResp:
+        status_code = 200; text = ""
+        headers = {"location": "https://upload.example/s1"}
+
+    class _PutResp:
+        def __init__(self, code, rng=None):
+            self.status_code = code; self.text = ""
+            self.headers = {"Range": rng} if rng else {}
+        def json(self): return {"id": "vid_308"}
+
+    class _AsyncClient:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, **kw): return _InitResp()
+        async def put(self, url, **kw):
+            calls.append(kw["headers"]["Content-Range"])
+            return _PutResp(308, "bytes=0-8388607") if len(calls) == 1 else _PutResp(200)
+
+    async def _fake_token(self): return "atok"
+    monkeypatch.setattr(yt_mod.httpx, "AsyncClient", _AsyncClient)
+    monkeypatch.setattr(yt_mod.YouTubeClient, "_access_token", _fake_token)
+
+    f = tmp_path / "v.mp4"; f.write_bytes(b"z" * (yt_mod.CHUNK_SIZE + 100))
+    out = await _client().upload_file(f, title="t")
+    assert out["video_id"] == "vid_308"
+    assert len(calls) == 2 and calls[0].startswith("bytes 0-") and calls[1].startswith("bytes 8388608-")
+
+
+@pytest.mark.anyio
+async def test_token_cached_until_expiry(monkeypatch):
+    import backend.app.integrations.youtube as yt_mod
+
+    n = {"calls": 0}
+    class _Resp:
+        status_code = 200
+        def json(self): return {"access_token": "t%d" % n["calls"], "expires_in": 3600}
+
+    class _AsyncClient:
+        def __init__(self, **kw): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, url, **kw):
+            n["calls"] += 1; return _Resp()
+
+    monkeypatch.setattr(yt_mod.httpx, "AsyncClient", _AsyncClient)
+    c = _client()
+    t1 = await c._access_token(); t2 = await c._access_token()
+    assert n["calls"] == 1 and t1 == t2 == "t1"

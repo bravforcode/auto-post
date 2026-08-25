@@ -1,21 +1,23 @@
 """YouTube Data API v3 client — video upload via resumable endpoint.
 
-Unlike TikTok (PULL_FROM_URL), YouTube requires the video BYTES: we download
-the public clip to a temp file, then run the documented 2-step resumable flow:
+Unlike TikTok (PULL_FROM_URL), YouTube requires the video BYTES: we stream the
+public clip to a temp file (size-capped), then run the documented resumable flow:
   1) POST /upload/youtube/v3/videos?uploadType=resumable&part=snippet,status
      -> 200 + Location header
-  2) PUT <Location> with the bytes -> 200 {id: <video_id>}
+  2) PUT <Location> in chunks -> 200 {id: <video_id>} (308 + Range = keep going)
 
 Auth: OAuth2 refresh-token exchange against https://oauth2.googleapis.com/token.
 A bare API key CANNOT upload (read-only) — RuntimeError without refresh creds.
+Access tokens are cached per-instance until ~60s before expiry.
 
 Live behaviour is UNVERIFIED until real OAuth credentials are configured;
-request shapes below follow the official docs
-(https://developers.google.com/youtube/v3/docs/videos/insert).
+request shapes follow https://developers.google.com/youtube/v3/docs/videos/insert.
 """
 from __future__ import annotations
 
+import os
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +25,10 @@ import httpx
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 UPLOAD_BASE = "https://www.googleapis.com/upload/youtube/v3/videos"
+
+# Safety rails
+MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB hard cap on remote fetch
+CHUNK_SIZE = 8 * 1024 * 1024  # 8 MiB per PUT (multiple of 256 KiB per YT docs)
 
 
 class YouTubeClient:
@@ -38,8 +44,13 @@ class YouTubeClient:
                 "YOUTUBE_CLIENT_SECRET, YOUTUBE_REFRESH_TOKEN (scope youtube.upload). "
                 "A GOOGLE_API_KEY alone is read-only and cannot upload."
             )
+        self._token: str | None = None
+        self._token_exp: float = 0.0
 
     async def _access_token(self) -> str:
+        """Refresh-token exchange, cached until 60s before expiry."""
+        if self._token and time.time() < self._token_exp - 60:
+            return self._token
         async with httpx.AsyncClient(timeout=30) as client:
             r = await client.post(
                 TOKEN_URL,
@@ -53,7 +64,35 @@ class YouTubeClient:
             )
         if r.status_code != 200:
             raise RuntimeError(f"YouTube token exchange failed ({r.status_code}): {r.text[:200]}")
-        return r.json()["access_token"]
+        data = r.json()
+        self._token = data["access_token"]
+        self._token_exp = time.time() + int(data.get("expires_in", 3600))
+        return self._token
+
+    async def download_to_temp(self, video_url: str, max_bytes: int = MAX_DOWNLOAD_BYTES) -> Path:
+        """Stream a public clip to a unique temp file with a hard size cap."""
+        fd, tmp_name = tempfile.mkstemp(prefix="yt_upload_", suffix=".mp4")
+        os.close(fd)
+        tmp = Path(tmp_name)
+        try:
+            async with httpx.AsyncClient(timeout=300, follow_redirects=True) as dl:
+                async with dl.stream("GET", video_url) as resp:
+                    resp.raise_for_status()
+                    total = 0
+                    with tmp.open("wb") as f:
+                        async for chunk in resp.aiter_bytes(1024 * 1024):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                raise ValueError(
+                                    f"remote video exceeds {max_bytes} byte cap ({video_url})"
+                                )
+                            f.write(chunk)
+            if tmp.stat().st_size == 0:
+                raise ValueError(f"remote video is empty ({video_url})")
+            return tmp
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
 
     async def upload_from_url(
         self,
@@ -62,15 +101,10 @@ class YouTubeClient:
         description: str = "",
         privacy_status: str | None = None,
     ) -> dict[str, Any]:
-        """Download the public clip, then resumable-upload it. Returns {"video_id": ...}."""
         from backend.app.config import settings
 
         privacy = privacy_status or settings.youtube_privacy_status
-        tmp = Path(tempfile.gettempdir()) / f"yt_upload_{abs(hash(video_url))}.mp4"
-        async with httpx.AsyncClient(timeout=300, follow_redirects=True) as dl:
-            r = await dl.get(video_url)
-            r.raise_for_status()
-            tmp.write_bytes(r.content)
+        tmp = await self.download_to_temp(video_url)
         try:
             return await self.upload_file(tmp, title=title, description=description, privacy_status=privacy)
         finally:
@@ -83,6 +117,7 @@ class YouTubeClient:
         description: str = "",
         privacy_status: str | None = None,
     ) -> dict[str, Any]:
+        """Resumable upload of a local file: init session, then chunked PUTs."""
         from backend.app.config import settings
 
         privacy = privacy_status or settings.youtube_privacy_status
@@ -98,6 +133,7 @@ class YouTubeClient:
                 "selfDeclaredMadeForKids": False,
             },
         }
+        size = path.stat().st_size
         async with httpx.AsyncClient(timeout=600) as client:
             init = await client.post(
                 UPLOAD_BASE,
@@ -106,19 +142,41 @@ class YouTubeClient:
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json; charset=UTF-8",
-                    "X-Upload-Content-Length": str(path.stat().st_size),
+                    "X-Upload-Content-Length": str(size),
                     "X-Upload-Content-Type": "video/mp4",
                 },
             )
             if init.status_code != 200 or "location" not in init.headers:
                 raise RuntimeError(f"YouTube resumable init failed ({init.status_code}): {init.text[:200]}")
             session_url = init.headers["location"]
-            put = await client.put(
-                session_url,
-                content=path.read_bytes(),
-                headers={"Content-Type": "video/mp4", "Content-Length": str(path.stat().st_size)},
-            )
-        if put.status_code != 200:
-            raise RuntimeError(f"YouTube upload failed ({put.status_code}): {put.text[:200]}")
-        video_id = put.json().get("id", "")
-        return {"video_id": video_id, "privacyStatus": privacy}
+
+            offset = 0
+            with path.open("rb") as f:
+                while offset < size:
+                    f.seek(offset)
+                    chunk = f.read(CHUNK_SIZE)
+                    end = offset + len(chunk) - 1
+                    put = await client.put(
+                        session_url,
+                        content=chunk,
+                        headers={
+                            "Authorization": f"Bearer {token}",
+                            "Content-Type": "video/mp4",
+                            "Content-Length": str(len(chunk)),
+                            "Content-Range": f"bytes {offset}-{end}/{size}",
+                        },
+                    )
+                    if put.status_code == 308:  # resume-incomplete — server confirms range
+                        rng = put.headers.get("Range")
+                        if rng and rng.startswith("bytes=0-"):
+                            offset = int(rng.split("-")[1]) + 1
+                        else:
+                            offset = end + 1
+                        continue
+                    if put.status_code == 200:
+                        video_id = put.json().get("id", "")
+                        return {"video_id": video_id, "privacyStatus": privacy}
+                    raise RuntimeError(
+                        f"YouTube upload failed ({put.status_code}): {put.text[:200]}"
+                    )
+        raise RuntimeError("YouTube upload ended without final response")

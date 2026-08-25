@@ -1,0 +1,174 @@
+r"""YouTube upload pipeline — clips/*.mp4 -> reels_queue -> YouTube (real).
+
+Production path reuses the API's own task code (_publish_reel via Celery .apply(),
+which executes in-process — no broker needed) so locks/degradation/audit behave
+exactly like the server flow.
+
+Usage (PowerShell, from C:\auto-post):
+    $env:DATABASE_URL="postgresql+asyncpg://auto_post:auto_post@localhost:5433/auto_post"
+    .\venv\Scripts\python.exe automation\youtube_pipeline.py            # dry-run plan
+    .\venv\Scripts\python.exe automation\youtube_pipeline.py --enqueue  # create DB rows
+    .\venv\Scripts\python.exe automation\youtube_pipeline.py --enqueue --auto-approve --publish
+
+Requires for the publish leg: YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET /
+YOUTUBE_REFRESH_TOKEN (generate once via scripts\setup_youtube_oauth.py).
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+CLIPS_DIR = ROOT / "clips"
+
+
+def _load_db_env() -> None:
+    """DATABASE_URL must be explicit — never silently fall back to sqlite here."""
+    if not os.getenv("DATABASE_URL"):
+        raise SystemExit(
+            "DATABASE_URL is required (e.g. postgresql+asyncpg://auto_post:auto_post@localhost:5433/auto_post)"
+        )
+
+
+def _db_session_factory():
+    from backend.app.database import AsyncSessionLocal
+
+    return AsyncSessionLocal
+
+
+async def plan_new_clips() -> list[Path]:
+    """clips/*.mp4 that have no reels_queue row with a youtube_video_id yet."""
+    from sqlalchemy import select
+
+    from backend.models.social import ReelQueueItem
+
+    clips = sorted(p for p in CLIPS_DIR.glob("*.mp4") if p.is_file())
+    if not clips:
+        print(f"[plan] no .mp4 files in {CLIPS_DIR}")
+        return []
+    async with _db_session_factory()() as db:
+        rows = (
+            await db.execute(
+                select(ReelQueueItem.clip_path).where(ReelQueueItem.youtube_video_id.is_not(None))
+            )
+        ).scalars().all()
+        uploaded = {Path(p).name for p in rows}
+    new = [p for p in clips if p.name not in uploaded]
+    print(f"[plan] {len(clips)} clip(s), {len(new)} not yet on YouTube:")
+    for p in new:
+        print(f"   - {p.name} ({p.stat().st_size:,} bytes)")
+    return new
+
+
+async def enqueue(clips: list[Path], auto_approve: bool) -> list[str]:
+    from sqlalchemy import select
+
+    from backend.models.social import ReelQueueItem
+
+    reel_ids: list[str] = []
+    async with _db_session_factory()() as db:
+        for p in clips:
+            exists = (
+                await db.execute(
+                    select(ReelQueueItem).where(
+                        ReelQueueItem.clip_path.like(f"%{p.name.replace('_', '\\_')}%"),
+                        ReelQueueItem.youtube_video_id.is_(None),
+                    )
+                )
+            ).scalars().first()
+            if exists:
+                row = exists
+                print(f"[enqueue] reuse existing row {row.id} ({p.name}, status={row.status})")
+            else:
+                caption = p.stem.replace("-", " ").replace("_", " ")
+                row = ReelQueueItem(clip_path=str(p), caption=caption)
+                db.add(row)
+                await db.flush()
+                print(f"[enqueue] created {row.id} ({p.name}) status={row.status}")
+            if auto_approve and row.status in ("pending", "failed"):
+                prev = row.status
+                row.status = "ready"
+                row.error_message = None
+                print(f"[approve] {row.id} {prev} -> ready (--auto-approve retry)")
+            await db.commit()
+            reel_ids.append(row.id)
+    return reel_ids
+
+
+async def publish(reel_ids: list[str]) -> list[tuple[str, dict]]:
+    """Run the REAL production task in-process (Celery .apply(), no broker)."""
+    from backend.tasks.content_engine_tasks import publish_reel_task
+
+    results: list[tuple[str, dict]] = []
+    for rid in reel_ids:
+        print(f"[publish] {rid} ...", flush=True)
+        try:
+            res = publish_reel_task.apply(kwargs={"reel_id": rid})
+            out = res.result if res.successful() else {"status": "task-error", "error": str(res.result)}
+        except Exception as exc:  # task raised after marking row failed
+            out = {"status": "raised", "error": str(exc)[:200]}
+        results.append((rid, out))
+        print(f"[publish] {rid} -> {out.get('status')}"
+              + (f" video=https://youtu.be/{out['youtube']['video_id']}" if out.get("youtube", {}).get("video_id") else ""))
+    return results
+
+
+async def run(args) -> list[str]:
+    clips = await plan_new_clips()
+    if not args.enqueue or not clips:
+        print("[done] dry-run plan only — add --enqueue [--auto-approve] --publish to execute")
+        return []
+    ids = await enqueue(clips, args.auto_approve)
+    # Release pooled connections bound to THIS loop — the publish task runs in
+    # its own asyncio.run() and must create fresh ones.
+    from backend.app.database import engine
+
+    await engine.dispose()
+    return ids
+
+
+def publish_sync(reel_ids: list[str]) -> list[tuple[str, dict]]:
+    """Run the REAL production task in-process (Celery .apply(), no broker).
+    MUST run outside any asyncio loop — execute_managed_async_task calls asyncio.run()."""
+    from backend.tasks.content_engine_tasks import publish_reel_task
+
+    results: list[tuple[str, dict]] = []
+    for rid in reel_ids:
+        print(f"[publish] {rid} ...", flush=True)
+        try:
+            res = publish_reel_task.apply(kwargs={"reel_id": rid})
+            out = res.result if res.successful() else {"status": "task-error", "error": str(res.result)[:200]}
+        except Exception as exc:  # task raised after marking row failed
+            out = {"status": "raised", "error": str(exc)[:200]}
+        results.append((rid, out))
+        extra = ""
+        if out.get("youtube", {}).get("video_id"):
+            extra = f" video=https://youtu.be/{out['youtube']['video_id']}"
+        print(f"[publish] {rid} -> {out.get('status')}{extra}")
+    return results
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Upload clips/ to YouTube via reels_queue pipeline")
+    ap.add_argument("--enqueue", action="store_true", help="create reels_queue rows for new clips")
+    ap.add_argument("--auto-approve", action="store_true", help="pending -> ready without human approval")
+    ap.add_argument("--publish", action="store_true", help="run the real upload (needs OAuth creds)")
+    args = ap.parse_args()
+
+    _load_db_env()
+    reel_ids = asyncio.run(run(args))
+    if not reel_ids or not args.publish:
+        return
+    outcomes = publish_sync(reel_ids)
+    failed = [rid for rid, o in outcomes if o.get("status") != "published"]
+    if failed:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

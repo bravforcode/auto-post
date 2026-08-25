@@ -374,8 +374,20 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
             row.status = "uploading"
             await session.commit()
             clip = _confine_clip_path(row.clip_path)
-            public_url = row.public_url or upload_to_r2(clip)
-            row.public_url = public_url
+            # R2 is only mandatory for platforms that fetch by URL (IG/FB/TikTok).
+            # YouTube takes the bytes directly, so a YouTube-only flow needs no R2.
+            url_platforms = bool(
+                os.getenv("IG_USER_ID")
+                or (os.getenv("META_PAGE_TOKEN") and os.getenv("META_PAGE_ID"))
+                or settings.tiktok_access_token
+            )
+            if row.public_url:
+                public_url: str | None = row.public_url
+            elif url_platforms:
+                public_url = upload_to_r2(clip)
+                row.public_url = public_url
+            else:
+                public_url = None
 
             ig_result: dict[str, Any] = {}
             fb_result: dict[str, Any] = {}
@@ -420,8 +432,8 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
                 row.youtube_video_id = yt_result.get("video_id")
 
             if not ig_result and not fb_result and not tt_result and not yt_result:
-                row.status = "ready"  # uploaded but no credentials to publish
-                row.error_message = "uploaded to R2; no IG/FB/TikTok/YouTube credentials set"
+                row.status = "ready"  # no credentials to publish anywhere yet
+                row.error_message = "no IG/FB/TikTok/YouTube credentials set"
             else:
                 row.status = "published"
                 row.published_at = datetime.now(UTC)

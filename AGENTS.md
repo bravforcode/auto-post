@@ -8,6 +8,7 @@ Standalone extraction from `C:\Users\menum\graxia os` (2026-08-25). **Now fully 
   - `content_generator.py` — FB(6)+TikTok(3)+Blog(2) JSON → `docs/content/generated/daily-*.json` (`--ai` falls back to template on any failure)
   - `meta_poster.py` — FB Page post + Ads (Graph **v23.0**)
   - `clip_poster.py` — batch `clips/*.mp4` + `clips/captions.json` → IG/FB Reels via R2 upload (live path works; needs R2_* env)
+  - `youtube_pipeline.py` — clips/*.mp4 → reels_queue → YouTube upload (`--enqueue --auto-approve --publish`; publish leg needs YOUTUBE_* OAuth trio; runs task in-process, no broker)
   - `run_daily.py` — orchestrator: generate → auto-post first FB item → build AD campaign (PAUSED) → summary
 - `backend/` — FastAPI + Celery + SQLAlchemy, standalone:
   - `app/` — shim package (config/database/auth JWT+RBAC/core services) ported from graxia os contracts
