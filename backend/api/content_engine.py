@@ -44,6 +44,7 @@ from backend.models.schemas_content_engine import (
 router = APIRouter(prefix="/content", tags=["content_engine"])
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 CurrentUser = Annotated[Principal, Depends(get_current_user_from_token)]
+EditorUser = Annotated[Principal, Depends(require_role("editor", "approver"))]
 ApproverUser = Annotated[Principal, Depends(require_role("approver"))]
 
 
@@ -100,7 +101,7 @@ async def list_keywords(
 
 
 @router.post("/keywords", response_model=ContentKeywordOut, status_code=201)
-async def create_keyword(db: DbSession, payload: ContentKeywordCreate) -> ContentKeywordOut:
+async def create_keyword(db: DbSession, payload: ContentKeywordCreate, user: EditorUser) -> ContentKeywordOut:
     row = ContentKeyword(**payload.model_dump())
     db.add(row)
     await db.commit()
@@ -110,7 +111,7 @@ async def create_keyword(db: DbSession, payload: ContentKeywordCreate) -> Conten
 
 @router.post("/keywords/batch", response_model=list[ContentKeywordOut], status_code=201)
 async def batch_create_keywords(
-    db: DbSession, payloads: list[ContentKeywordCreate]
+    db: DbSession, payloads: list[ContentKeywordCreate], user: EditorUser
 ) -> list[ContentKeywordOut]:
     rows = [ContentKeyword(**p.model_dump()) for p in payloads]
     db.add_all(rows)
@@ -129,7 +130,7 @@ async def get_keyword(keyword_id: UUID, db: DbSession) -> ContentKeywordOut:
 
 
 @router.patch("/keywords/{keyword_id}", response_model=ContentKeywordOut)
-async def patch_keyword(keyword_id: UUID, db: DbSession, payload: ContentKeywordPatch) -> ContentKeywordOut:
+async def patch_keyword(keyword_id: UUID, db: DbSession, payload: ContentKeywordPatch, user: EditorUser) -> ContentKeywordOut:
     row = await db.get(ContentKeyword, str(keyword_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword not found")
@@ -141,7 +142,7 @@ async def patch_keyword(keyword_id: UUID, db: DbSession, payload: ContentKeyword
 
 
 @router.delete("/keywords/{keyword_id}", status_code=204)
-async def delete_keyword(keyword_id: UUID, db: DbSession) -> None:
+async def delete_keyword(keyword_id: UUID, db: DbSession, user: ApproverUser) -> None:
     row = await db.get(ContentKeyword, str(keyword_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword not found")
@@ -182,7 +183,7 @@ async def list_articles(
 
 
 @router.post("/articles", response_model=ContentArticleOut, status_code=201)
-async def create_article(db: DbSession, payload: ContentArticleCreate) -> ContentArticleOut:
+async def create_article(db: DbSession, payload: ContentArticleCreate, user: EditorUser) -> ContentArticleOut:
     row = ContentArticle(**payload.model_dump())
     db.add(row)
     await db.commit()
@@ -199,7 +200,7 @@ async def get_article(article_id: UUID, db: DbSession) -> ContentArticleOut:
 
 
 @router.patch("/articles/{article_id}", response_model=ContentArticleOut)
-async def patch_article(article_id: UUID, db: DbSession, payload: ContentArticlePatch) -> ContentArticleOut:
+async def patch_article(article_id: UUID, db: DbSession, payload: ContentArticlePatch, user: EditorUser) -> ContentArticleOut:
     row = await db.get(ContentArticle, str(article_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
@@ -316,7 +317,7 @@ async def list_affiliate_programs(
 
 @router.post("/affiliate-programs", response_model=AffiliateProgramOut, status_code=201)
 async def create_affiliate_program(
-    db: DbSession, payload: AffiliateProgramCreate
+    db: DbSession, payload: AffiliateProgramCreate, user: EditorUser
 ) -> AffiliateProgramOut:
     row = AffiliateProgram(**payload.model_dump())
     db.add(row)
@@ -335,7 +336,7 @@ async def get_affiliate_program(program_id: UUID, db: DbSession) -> AffiliatePro
 
 @router.patch("/affiliate-programs/{program_id}", response_model=AffiliateProgramOut)
 async def patch_affiliate_program(
-    program_id: UUID, db: DbSession, payload: AffiliateProgramPatch
+    program_id: UUID, db: DbSession, payload: AffiliateProgramPatch, user: EditorUser
 ) -> AffiliateProgramOut:
     row = await db.get(AffiliateProgram, str(program_id))
     if row is None:
@@ -348,7 +349,7 @@ async def patch_affiliate_program(
 
 
 @router.delete("/affiliate-programs/{program_id}", status_code=204)
-async def delete_affiliate_program(program_id: UUID, db: DbSession) -> None:
+async def delete_affiliate_program(program_id: UUID, db: DbSession, user: ApproverUser) -> None:
     row = await db.get(AffiliateProgram, str(program_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Affiliate program not found")
@@ -528,7 +529,7 @@ async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: 
     Setting 'draft' here would make the Redis lock check in the task see an
     unexpected state and behave unpredictably.
     """
-    from backend.app.tasks.content_engine_tasks import generate_article_task
+    from backend.tasks.content_engine_tasks import generate_article_task
 
     if req.keyword_id:
         kw = await db.get(ContentKeyword, str(req.keyword_id))
@@ -556,7 +557,7 @@ async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: 
 @router.post("/publish", status_code=202)
 async def trigger_publish(db: DbSession, req: PublishRequest, current_user: ApproverUser) -> dict:
     """Queue a publish job for an approved article."""
-    from backend.app.tasks.content_engine_tasks import publish_article_task
+    from backend.tasks.content_engine_tasks import publish_article_task
 
     article = await db.get(ContentArticle, str(req.article_id))
     if article is None:

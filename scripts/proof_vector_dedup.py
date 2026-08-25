@@ -87,7 +87,11 @@ async def main() -> None:
                 await session.commit()
 
         # ---- PROOF: query with SECOND article's args -----------------------
-        dup_b = await vs.find_duplicate_id("dedup-proof-b", "site_a", v_close)
+        # exclude_id=b proves self-exclusion: querying with b's own identity
+        # must still surface a (the true nearest neighbour), never b itself.
+        dup_b = await vs.find_duplicate_id(
+            "dedup-proof-b", "site_a", v_close, exclude_id=ids["dedup-proof-b"]
+        )
         if dup_b == ids["dedup-proof-a"]:
             print(f"PROOF_OK duplicate={dup_b}")
         else:

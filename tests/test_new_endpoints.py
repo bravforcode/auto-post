@@ -152,7 +152,7 @@ async def test_publish_social_approved_dispatches(client, strict, monkeypatch):
     client.patch(f"/api/v1/social/posts/{pid}/approve", headers=_auth(_token("approver")))
     r = client.post(f"/api/v1/social/posts/{pid}/publish", headers=_auth(_token("approver")))
     assert r.status_code == 202, r.text
-    assert r.json() == {"status": "queued", "post_id": pid}
+    body = r.json(); assert body["status"] == "queued" and body["dispatched"] is True and body["post_id"] == pid
     assert calls == [{"post_id": pid}]
     actions = [a.action for a in await _audits_for(pid)]
     assert "publish_dispatch" in actions
@@ -201,7 +201,7 @@ async def test_publish_reel_ready_dispatches(client, strict, monkeypatch):
     client.patch(f"/api/v1/reels/{rid}/approve", headers=_auth(_token("approver")))
     r = client.post(f"/api/v1/reels/{rid}/publish", headers=_auth(_token("approver")))
     assert r.status_code == 202, r.text
-    assert r.json() == {"status": "queued", "reel_id": rid}
+    body = r.json(); assert body["status"] == "queued" and body["dispatched"] is True and body["reel_id"] == rid
     assert calls == [{"reel_id": rid}]
 
 

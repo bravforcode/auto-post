@@ -9,6 +9,7 @@ Tables created at startup: the 6 content-engine tables + users + opportunities.
 were not extracted from graxia os (create_all would fail on unresolved FKs).
 """
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -81,8 +82,8 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # dev; tighten via env when deploying
-    allow_credentials=True,
+    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),  # dev wildcard; set CORS_ORIGINS when deploying
+    allow_credentials=False,  # Bearer-token auth — cookies not used, credentials+wildcard is a footgun
     allow_methods=["*"],
     allow_headers=["*"],
 )

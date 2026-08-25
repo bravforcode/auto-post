@@ -31,6 +31,7 @@ async def _audit(
     from_status: str | None,
     to_status: str | None,
     actor_email: str | None,
+    notes: str | None = None,
 ) -> None:
     db.add(
         ApprovalAuditLog(
@@ -40,6 +41,7 @@ async def _audit(
             from_status=from_status,
             to_status=to_status,
             actor_email=actor_email,
+            review_notes=notes,
         )
     )
 
@@ -153,11 +155,16 @@ async def publish_social_post(post_id: UUID, db: DbSession, user: ApproverUser) 
         raise HTTPException(status_code=409, detail=f"Must be approved before publishing (current: '{row.status}')")
     from backend.tasks.content_engine_tasks import publish_social_task
 
-    publish_social_task.delay(post_id=str(post_id))
+    try:
+        publish_social_task.delay(post_id=str(post_id))
+        dispatched = True
+    except Exception:
+        dispatched = False  # broker unreachable — approval stays; retry publish later
     await _audit(db, entity_type="social_post", entity_id=str(post_id), action="publish_dispatch",
-                 from_status="approved", to_status=None, actor_email=user.email)
+                 from_status="approved", to_status=None, actor_email=user.email,
+                 notes=None if dispatched else "broker unavailable — dispatch deferred")
     await db.commit()
-    return {"status": "queued", "post_id": str(post_id)}
+    return {"status": "queued" if dispatched else "queued_stored", "dispatched": dispatched, "post_id": str(post_id)}
 
 
 # ─── Reels ──────────────────────────────────────────────────────────────────
@@ -215,8 +222,13 @@ async def publish_reel(reel_id: UUID, db: DbSession, user: ApproverUser) -> dict
         raise HTTPException(status_code=409, detail=f"Reel must be approved ('ready') before publishing (current: '{row.status}')")
     from backend.tasks.content_engine_tasks import publish_reel_task
 
-    publish_reel_task.delay(reel_id=str(reel_id))
+    try:
+        publish_reel_task.delay(reel_id=str(reel_id))
+        dispatched = True
+    except Exception:
+        dispatched = False  # broker unreachable — approval stays; retry publish later
     await _audit(db, entity_type="reel", entity_id=str(reel_id), action="publish_dispatch",
-                 from_status="ready", to_status=None, actor_email=user.email)
+                 from_status="ready", to_status=None, actor_email=user.email,
+                 notes=None if dispatched else "broker unavailable — dispatch deferred")
     await db.commit()
-    return {"status": "queued", "reel_id": str(reel_id)}
+    return {"status": "queued" if dispatched else "queued_stored", "dispatched": dispatched, "reel_id": str(reel_id)}

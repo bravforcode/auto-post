@@ -104,6 +104,7 @@ class ContentArticleOut(ContentArticleBase):
     generation_cost_usd: Decimal | None = None
     created_at: datetime | None = None
     published_at: datetime | None = None
+    scheduled_at: datetime | None = None
     last_updated: datetime | None = None
 
 
@@ -115,17 +116,17 @@ class ContentArticleList(BaseModel):
 class ContentArticlePatch(BaseModel):
     status: str | None = Field(None, pattern="^(pending|draft|review|approved|published|archived|failed)$")
     title: str | None = Field(None, max_length=500)
-    body: str | None = None
+    body: str | None = Field(None, max_length=200_000)
     meta_title: str | None = Field(None, max_length=120)
     meta_description: str | None = Field(None, max_length=300)
     hero_image_url: str | None = Field(None, max_length=1024)
-    review_notes: str | None = None
+    review_notes: str | None = Field(None, max_length=4000)
     published_url: str | None = Field(None, max_length=1024)
     needs_refresh: bool | None = None
 
 
 class ApproveArticlePayload(BaseModel):
-    review_notes: str | None = None
+    review_notes: str | None = Field(None, max_length=4000)
 
 
 # ---------------------------------------------------------------------------

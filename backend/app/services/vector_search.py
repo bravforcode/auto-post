@@ -50,8 +50,19 @@ async def embed_text(text: str) -> list[float] | None:
     return r.json()["data"][0]["embedding"]
 
 
-async def find_duplicate_id(keyword: str, site: str, vector: list[float]) -> str | None:
-    """SQL path: nearest neighbour by cosine distance on pgvector."""
+async def find_duplicate_id(
+    keyword: str,
+    site: str,
+    vector: list[float],
+    exclude_id: str | None = None,
+) -> str | None:
+    """SQL path: nearest neighbour by cosine distance on pgvector.
+
+    exclude_id: id of the article the caller IS (e.g. re-checking an existing
+    row) — excluded from the match so an article can never be flagged as its
+    own duplicate. Ordering is pinned to (cosine_distance asc, id asc) so
+    limit(1) tie-breaking is deterministic.
+    """
     if engine.dialect.name != "postgresql":
         _warn_once(
             "sqlite",
@@ -61,15 +72,19 @@ async def find_duplicate_id(keyword: str, site: str, vector: list[float]) -> str
     from backend.models.content_engine import ContentArticle
 
     threshold = float(os.getenv("DUPLICATE_COSINE_DISTANCE", "0.2"))
+    conditions = [
+        ContentArticle.site == site,
+        ContentArticle.status.notin_(("archived", "failed")),
+        ContentArticle.embedding.isnot(None),
+        ContentArticle.embedding.cosine_distance(vector) < threshold,
+    ]
+    if exclude_id:
+        conditions.append(ContentArticle.id != exclude_id)
     async with AsyncSessionLocal() as session:
         stmt = (
             select(ContentArticle.id)
-            .where(
-                ContentArticle.site == site,
-                ContentArticle.status.notin_(("archived", "failed")),
-                ContentArticle.embedding.isnot(None),
-                ContentArticle.embedding.cosine_distance(vector) < threshold,
-            )
+            .where(*conditions)
+            .order_by(ContentArticle.embedding.cosine_distance(vector), ContentArticle.id)
             .limit(1)
         )
         return (await session.execute(stmt)).scalar_one_or_none()

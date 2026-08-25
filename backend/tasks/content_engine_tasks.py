@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -34,11 +35,15 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
     - Status flow: pending → processing → draft (success) | failed (error)
     """
     # ── Redis Lock: prevent duplicate generation across Celery workers ──────
+    _redis = None
+    lock_key = None
+    lock_token = None
     try:
         from backend.app.core.redis import redis_client as _redis_factory
         _redis = await _redis_factory.get_client()
         lock_key = f"lock:content:generate:{keyword_id}"
-        acquired = await _redis.set(lock_key, "1", nx=True, ex=600)  # 10 min TTL
+        lock_token = uuid.uuid4().hex  # ownership token — only holder releases the lock
+        acquired = await _redis.set(lock_key, lock_token, nx=True, ex=600)  # 10 min TTL
         if not acquired:
             logger.info("Skipping %s — already processing (Redis lock held)", keyword_id)
             return {"status": "skipped", "reason": "already_processing", "keyword_id": keyword_id}
@@ -133,10 +138,11 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
                 "word_count": article.word_count,
             }
     finally:
-        # Always release the Redis lock, even on exception
+        # Release the lock only if we still own it (compare-and-delete)
         if _redis and lock_key:
             try:
-                await _redis.delete(lock_key)
+                if await _redis.get(lock_key) == lock_token:
+                    await _redis.delete(lock_key)
             except Exception:
                 pass
 
@@ -339,6 +345,18 @@ async def _publish_social(post_id: str) -> dict[str, Any]:
         return {"status": "manual_required", "channel": "tiktok"}
 
 
+def _confine_clip_path(raw: str) -> "Path":
+    """Restrict reel uploads to the repo clips/ dir (blocks arbitrary file read → R2)."""
+    from pathlib import Path
+
+    clips_dir = (Path(__file__).resolve().parents[2] / "clips").resolve()
+    p = Path(raw)
+    candidate = (clips_dir / p.name) if not p.is_absolute() else p.resolve()
+    if not candidate.is_relative_to(clips_dir):
+        raise ValueError(f"clip_path escapes clips/ dir: {raw!r}")
+    return candidate
+
+
 async def _publish_reel(reel_id: str) -> dict[str, Any]:
     """reels_queue: pending/ready -> published. R2 upload -> IG reel + FB reel."""
     from pathlib import Path
@@ -355,7 +373,8 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
         try:
             row.status = "uploading"
             await session.commit()
-            public_url = row.public_url or upload_to_r2(Path(row.clip_path))
+            clip = _confine_clip_path(row.clip_path)
+            public_url = row.public_url or upload_to_r2(clip)
             row.public_url = public_url
 
             ig_result: dict[str, Any] = {}
@@ -371,8 +390,9 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
 
                 r = await httpx.AsyncClient(timeout=120).post(
                     f"https://graph.facebook.com/v21.0/{os.getenv('META_PAGE_ID')}/video_reels",
-                    params={"access_token": os.getenv("META_PAGE_TOKEN"), "description": row.caption},
-                    files={"video": open(row.clip_path, "rb")},
+                    params={"description": row.caption},
+                    headers={"Authorization": f"Bearer {os.getenv('META_PAGE_TOKEN')}"},
+                    files={"video": open(clip, "rb")},
                 )
                 fb_result = r.json()
                 row.fb_reel_id = fb_result.get("id")
