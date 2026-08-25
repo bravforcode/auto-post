@@ -282,6 +282,25 @@ async def test_schedule_future_dispatched(client, strict, monkeypatch):
     assert "schedule" in actions
 
 
+async def test_schedule_naive_datetime_no_500(client, strict, monkeypatch):
+    """Regression (live PG E2E): client sending ISO without timezone used to 500
+    on naive-vs-aware comparison. Must be accepted as UTC."""
+    from backend.tasks.content_engine_tasks import publish_article_task
+
+    monkeypatch.setattr(
+        publish_article_task, "apply_async", lambda **kw: type("R", (), {"id": "t"})()
+    )
+    aid = await _make_article("approved")
+    naive = (datetime.now(UTC) + timedelta(days=1)).replace(tzinfo=None).isoformat()
+    r = client.post(
+        "/api/v1/content/schedule",
+        json={"article_id": aid, "scheduled_at": naive},
+        headers=_auth(_token("approver")),
+    )
+    assert r.status_code == 202, r.text
+    assert r.json()["status"] == "scheduled"
+
+
 async def test_schedule_broker_down_stores_only(client, strict, monkeypatch):
     """Broker failure branch: apply_async raises -> 202 dispatched=false."""
     from backend.tasks.content_engine_tasks import publish_article_task

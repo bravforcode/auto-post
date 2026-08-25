@@ -489,35 +489,38 @@ async def schedule_article(db: DbSession, req: ScheduleRequest, current_user: Ap
         raise HTTPException(status_code=404, detail="Article not found")
     if row.status != "approved":
         raise HTTPException(status_code=409, detail=f"Only approved articles can be scheduled (current: '{row.status}')")
-    if req.scheduled_at <= datetime.now(UTC):
+    scheduled = req.scheduled_at
+    if scheduled.tzinfo is None:
+        scheduled = scheduled.replace(tzinfo=UTC)  # naive ISO from clients — interpret as UTC
+    if scheduled <= datetime.now(UTC):
         raise HTTPException(status_code=422, detail="scheduled_at must be in the future")
 
-    row.scheduled_at = req.scheduled_at
+    row.scheduled_at = scheduled
     dispatched = False
     try:
         from backend.tasks.content_engine_tasks import publish_article_task
 
         publish_article_task.apply_async(
-            kwargs={"article_id": str(req.article_id)}, eta=req.scheduled_at
+            kwargs={"article_id": str(req.article_id)}, eta=scheduled
         )
         dispatched = True
     except Exception as exc:  # noqa: BLE001 — broker down must not lose the schedule
         await _audit(
             db, entity_type="article", entity_id=str(req.article_id), action="schedule",
             from_status="approved", to_status=None, actor_email=current_user.email,
-            review_notes=f"eta={req.scheduled_at.isoformat()} dispatch_failed={exc}",
+            review_notes=f"eta={scheduled.isoformat()} dispatch_failed={exc}",
         )
         await db.commit()
         return {"status": "scheduled_stored", "dispatched": False,
-                "article_id": str(req.article_id), "scheduled_at": req.scheduled_at.isoformat()}
+                "article_id": str(req.article_id), "scheduled_at": scheduled.isoformat()}
     await _audit(
         db, entity_type="article", entity_id=str(req.article_id), action="schedule",
         from_status="approved", to_status=None, actor_email=current_user.email,
-        review_notes=f"eta={req.scheduled_at.isoformat()}",
+        review_notes=f"eta={scheduled.isoformat()}",
     )
     await db.commit()
     return {"status": "scheduled", "dispatched": dispatched,
-            "article_id": str(req.article_id), "scheduled_at": req.scheduled_at.isoformat()}
+            "article_id": str(req.article_id), "scheduled_at": scheduled.isoformat()}
 
 
 @router.post("/generate", status_code=202)
