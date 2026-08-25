@@ -52,11 +52,25 @@ _STARTUP_TABLES = [
 async def lifespan(app: FastAPI):
     from sqlalchemy import inspect, text
 
+    # Fail-closed: open mode (empty JWT_SECRET) must never boot in production.
+    if settings.env == "production" and not settings.jwt_secret:
+        raise RuntimeError(
+            "Refusing to start: ENV=production requires JWT_SECRET. "
+            "Open-mode auth (anonymous approver) is only allowed in development."
+        )
+    if not settings.jwt_secret:
+        logger.warning(
+            "JWT_SECRET empty + ENV=%s -> auth DISABLED (all requests act as "
+            "approver). NEVER expose this API or set ENV=production without JWT_SECRET.",
+            settings.env,
+        )
+
     # (table, column, DDL type) — columns added post-extraction; create_all
     # never alters existing tables, so we ALTER when missing.
     _MISSING_COLUMNS = [
         ("content_articles", "scheduled_at", "DATETIME"),
         ("reels_queue", "tiktok_publish_id", "VARCHAR(100)"),
+        ("reels_queue", "youtube_video_id", "VARCHAR(100)"),
     ]
     async with engine.begin() as conn:
         for table in _STARTUP_TABLES:

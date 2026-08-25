@@ -5,7 +5,7 @@ Docs: https://developers.facebook.com/docs/instagram-api/content-publishing
 """
 import os, httpx
 
-GRAPH = "https://graph.facebook.com/v21.0"
+GRAPH = "https://graph.facebook.com/v23.0"
 
 class InstagramAgent:
     def __init__(self):

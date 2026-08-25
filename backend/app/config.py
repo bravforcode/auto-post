@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     tiktok_access_token: str = ""
     tiktok_privacy_level: str = "SELF_ONLY"  # safe default; PUBLIC_TO_EVERYONE opt-in
 
+    # --- YouTube Data API v3 (upload needs OAuth refresh token w/ youtube.upload scope) ---
+    youtube_client_id: str = ""
+    youtube_client_secret: str = ""
+    youtube_refresh_token: str = ""
+    youtube_privacy_status: str = "private"  # private | unlisted | public
+    youtube_category_id: str = "22"  # People & Blogs
+
     # --- Auth (JWT) ---
     jwt_secret: str = ""  # empty + development => open mode (local dev only)
     jwt_algorithm: str = "HS256"

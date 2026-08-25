@@ -62,7 +62,7 @@ class FacebookAgent(BaseSocialAgent):
         self.page_id = getattr(settings, "FACEBOOK_PAGE_ID", None)
 
         self.enabled = getattr(settings, "FACEBOOK_AGENT_ENABLED", False)
-        self.base_url = "https://graph.facebook.com/v21.0"  # unified per spec §1
+        self.base_url = "https://graph.facebook.com/v23.0"  # unified per spec §1
 
         self._client: httpx.AsyncClient | None = None
         self._webhook_handlers: list[Callable] = []

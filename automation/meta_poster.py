@@ -24,7 +24,7 @@ def post_to_page(body: str) -> dict:
     if not token:
         return {"ok": False, "reason": "META_PAGE_TOKEN not set"}
     r = httpx.post(
-        "https://graph.facebook.com/v21.0/me/feed",
+        "https://graph.facebook.com/v23.0/me/feed",
         params={"message": body, "access_token": token},
         timeout=30,
     )
@@ -41,7 +41,7 @@ def build_ad_campaign(dry_run: bool = True) -> dict:
     if not account or not token:
         return {"ok": False, "reason": "META_AD_ACCOUNT_ID / META_ACCESS_TOKEN not set"}
 
-    base = f"https://graph.facebook.com/v21.0/{account}"
+    base = f"https://graph.facebook.com/v23.0/{account}"
     headers = {"Content-Type": "application/json"}
 
     # 1. Campaign (conversions, purchase)

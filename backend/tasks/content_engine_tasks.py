@@ -389,7 +389,7 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
                 import httpx
 
                 r = await httpx.AsyncClient(timeout=120).post(
-                    f"https://graph.facebook.com/v21.0/{os.getenv('META_PAGE_ID')}/video_reels",
+                    f"https://graph.facebook.com/v23.0/{os.getenv('META_PAGE_ID')}/video_reels",
                     params={"description": row.caption},
                     headers={"Authorization": f"Bearer {os.getenv('META_PAGE_TOKEN')}"},
                     files={"video": open(clip, "rb")},
@@ -403,15 +403,36 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
                     public_url, row.caption or "clip"
                 )
                 row.tiktok_publish_id = tt_result.get("publish_id")
+            yt_result: dict[str, Any] = {}
+            if settings.youtube_refresh_token:
+                from backend.app.integrations.youtube import YouTubeClient
 
-            if not ig_result and not fb_result and not tt_result:
+                yt = YouTubeClient()
+                source_url = public_url if public_url else None
+                if source_url:
+                    yt_result = await yt.upload_from_url(
+                        source_url, title=(row.caption or "clip")[:100]
+                    )
+                else:
+                    yt_result = await yt.upload_file(
+                        clip, title=(row.caption or "clip")[:100]
+                    )
+                row.youtube_video_id = yt_result.get("video_id")
+
+            if not ig_result and not fb_result and not tt_result and not yt_result:
                 row.status = "ready"  # uploaded but no credentials to publish
-                row.error_message = "uploaded to R2; no IG/FB/TikTok credentials set"
+                row.error_message = "uploaded to R2; no IG/FB/TikTok/YouTube credentials set"
             else:
                 row.status = "published"
                 row.published_at = datetime.now(UTC)
             await session.commit()
-            return {"status": row.status, "ig": ig_result, "fb": fb_result, "tiktok": tt_result}
+            return {
+                "status": row.status,
+                "ig": ig_result,
+                "fb": fb_result,
+                "tiktok": tt_result,
+                "youtube": yt_result,
+            }
         except Exception as exc:
             row.status = "failed"
             row.error_message = str(exc)[:500]

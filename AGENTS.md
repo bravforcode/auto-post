@@ -1,86 +1,80 @@
 # AGENTS.md — Auto-Post (C:\auto-post)
 
-Standalone extraction from `C:\Users\menum\graxia os` (2026-08-25). Not a full monorepo — source at graxia os is still canonical.
+Standalone extraction from `C:\Users\menum\graxia os` (2026-08-25). **Now fully standalone** — the `backend/app/` shim package makes everything run without the parent repo. This repo is its own git repo with CI.
 
 ## Structure
 
-- `automation/` — runnable scripts (no `app.*` dependency except `clip_poster.py` → `backend/agents/social/instagram_agent.py`):
-  - `content_generator.py` — FB(6)+TikTok(3)+Blog(2) JSON → `docs/content/generated/daily-*.json`
-  - `meta_poster.py` — FB Page post + Ads (Graph v21)
-  - `clip_poster.py` — batch `clips/*.mp4` + `clips/captions.json` → IG/FB Reels
+- `automation/` — runnable scripts:
+  - `content_generator.py` — FB(6)+TikTok(3)+Blog(2) JSON → `docs/content/generated/daily-*.json` (`--ai` falls back to template on any failure)
+  - `meta_poster.py` — FB Page post + Ads (Graph **v23.0**)
+  - `clip_poster.py` — batch `clips/*.mp4` + `clips/captions.json` → IG/FB Reels via R2 upload (live path works; needs R2_* env)
   - `run_daily.py` — orchestrator: generate → auto-post first FB item → build AD campaign (PAUSED) → summary
-- `backend/` — FastAPI + Celery + SQLAlchemy copy-pasted from graxia os; **imports `app.*` (`app.database`, `app.config`, `app.middleware.auth`, `app.tasks.celery_app`, etc.) which does NOT exist in this repo** — will not import/run without the parent codebase or shimming
-  - `api/content_engine.py` → router `prefix="/content"` (`/api/v1/content` when mounted)
-  - `content_engine_service.py` — AI outline/section/article pipeline + affiliate injection
-  - `models/content_engine.py` — `content_keywords`, `content_articles`, `affiliate_programs`, `affiliate_clicks`, `revenue_snapshots` (pgvector `vector(1536)`)
-  - `tasks/content_engine_tasks.py` — `generate_article_task` / `publish_article_task` / `seed_keywords_task` with Redis lock + duplicate check
-  - `agents/social/` — `base_social_agent.py`, `facebook_agent.py` (v18), `instagram_agent.py`, `line_agent.py`
-- `frontend/ContentEngine.tsx` — approval queue UI; expects `GET /api/v1/content/stats` + `articles?status=draft|published`
-- `clips/` — drop `.mp4` here; keys in `captions.json` must match filenames exactly
-- `requirements.txt`, `start.ps1`, `.env.example` — only config; no `opencode.json`, no linter/formatter/test config, no CI
+- `backend/` — FastAPI + Celery + SQLAlchemy, standalone:
+  - `app/` — shim package (config/database/auth JWT+RBAC/core services) ported from graxia os contracts
+  - `main.py` — app entrypoint; mounts content+social+reels routers under `/api/v1`; lifespan create_all + additive-column ALTERs; **refuses boot when ENV=production without JWT_SECRET**
+  - `api/content_engine.py` (`/content`: stats/articles CRUD/approve/reject/publish/schedule/generate), `api/social.py` (`/social/posts*`, `/reels*`) — all mutators RBAC-guarded (viewer/editor/approver)
+  - `models/social.py` — SocialPost / ReelQueueItem (+`youtube_video_id`) / ApprovalAuditLog
+  - `tasks/content_engine_tasks.py` — generate/publish_article/publish_social/publish_reel tasks; Redis lock w/ ownership token; graceful no-creds degradation
+  - `agents/social/` — facebook_agent (v23.0), instagram_agent (v23.0), line_agent
+  - `app/integrations/` — tiktok.py (Content Posting API, PULL_FROM_URL), youtube.py (Data API v3 resumable upload)
+  - `services/vector_search.py` — real pgvector `<=>` dedup (dialect-guarded; `exclude_id` self-exclusion)
+- `frontend/` — Vite+React18 TS approval UI (`src/tabs/`: Articles/Social/Reels); bun test suite; `bun run build`
+- `alembic/` — migrations 0001 core → 0002 social/reels → 0003 youtube column (see `docs/MIGRATIONS.md`)
+- `.github/workflows/ci.yml` — pytest + bun test + build
+- `scripts/` — verification tooling (`import_probe.py`, `verify_migrations.py`, `proof_vector_dedup.py`, `probe_youtube_live.py`, `run_uvicorn_pg.cmd`)
 
-## Setup & Commands (PowerShell, Windows paths)
+## Setup & Commands (PowerShell)
 
 ```powershell
 cd C:\auto-post
 copy .env.example .env   # fill tokens before any live call
-python -m venv venv; .\venv\Scripts\Activate.ps1; pip install -r requirements.txt
+uv venv venv; .\venv\Scripts\Activate.ps1; pip install -r requirements.txt
 
-# Content (deterministic, $0)
-python automation\content_generator.py
-# Content via OpenAI (falls back to template on any failure)
-python automation\content_generator.py --ai
-dir docs\content\generated\
+# Tests (44 backend / 11 frontend)
+.\venv\Scripts\python.exe -m pytest -q
+cd frontend; bun install; bun test; bun run build
 
-# FB post — dry print if no token
-python automation\meta_poster.py --post "สวัสดีจาก auto-post"
-python automation\meta_poster.py --ads          # DRY-RUN, PAUSED — safe
-python automation\meta_poster.py --ads --live   # spends money
+# Infra (host ports overridable — coexists with other projects on 5432/6379)
+$env:POSTGRES_HOST_PORT="5433"; $env:REDIS_HOST_PORT="6380"; docker compose up -d
 
-# IG Reels (needs IG_USER_ID + META_PAGE_TOKEN)
-python backend\agents\social\instagram_agent.py --video https://cdn.example.com/clip.mp4 --caption "แคปชัน #reels" --reel
+# API + worker
+$env:DATABASE_URL="postgresql+asyncpg://auto_post:auto_post@localhost:5433/auto_post"
+$env:CELERY_BROKER_URL="redis://localhost:6380/1"
+.\venv\Scripts\python.exe -m uvicorn backend.main:app --port 8000
+.\venv\Scripts\python.exe -m celery -A backend.tasks.content_engine_tasks worker --pool=solo --loglevel=info
 
-# Clip batch
-python automation\clip_poster.py          # dry-run
-python automation\clip_poster.py --live   # live (currently stub — prints "would publish")
+# Migrations
+.\venv\Scripts\python.exe -m alembic upgrade head   # DATABASE_URL inline per command
 
-# Daily orchestrator
+# Automation
+python automation\content_generator.py [--ai]
+python automation\meta_poster.py --post "สวัสดี"     # dry print if no token
+python automation\meta_poster.py --ads --live        # spends money
+python automation\clip_poster.py [--live]
 python automation\run_daily.py
-
-# API + worker (only works with full graxia os `app` package wired up)
-uvicorn backend.api.content_engine:app --reload --port 8000
-celery -A backend.tasks.content_engine_tasks worker --loglevel=info
 ```
-
-No `uv`/`bun`/`biome`/`ruff` in this repo despite global instruction — this repo uses `venv`+`pip` via `start.ps1`. No tests to run (`pytest` in requirements but no test files).
 
 ## Env (see `.env.example`)
 
-Required for live paths: `META_PAGE_TOKEN`, `META_PAGE_ID`, `IG_USER_ID`, `META_AD_ACCOUNT_ID` (`act_…`), `META_ACCESS_TOKEN`, `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`, `DATABASE_URL` (or `SUPABASE_*`), `REDIS_URL`/`CELERY_BROKER_URL`. Loader is `python-dotenv`/`pydantic-settings` — copy `.env.example` → `.env` in repo root.
+Live paths need: `META_PAGE_TOKEN`, `META_PAGE_ID`, `IG_USER_ID`, `META_AD_ACCOUNT_ID`, `TIKTOK_ACCESS_TOKEN`, YouTube OAuth trio (`YOUTUBE_CLIENT_ID/SECRET/REFRESH_TOKEN` — scope `youtube.upload`; a bare `GOOGLE_API_KEY` is read-only AND must have YouTube Data API enabled in its Cloud project), `OPENAI_API_KEY`/`ANTHROPIC_API_KEY`, `DATABASE_URL`, `CELERY_BROKER_URL`, `R2_*`, `JWT_SECRET` (empty = open mode, dev only).
 
 ## Flow
 
 ```
-content_generator → docs/content/generated/*.json → human review in ContentEngine.tsx → Approve → meta_poster / clip_poster → publish
-run_daily.py automates: content_generator --ai → post first queue FB item (if token) → build ads PAUSED → summary
+content_generator → docs/content/generated/*.json → frontend review → Approve → publish (FB/TikTok/YouTube/IG)
+run_daily.py automates: generate --ai → post first FB item → build ads PAUSED → summary
 ```
 
-Status flow: `pending → processing → draft → review → approved → published` (`archived`/`failed` terminal). Publish rejects non-`approved`. Celery tasks manage `pending→processing→draft/failed` with 10-min Redis lock.
+Status flow: `pending → processing → draft → review → approved → published` (`archived`/`failed` terminal). Publish rejects non-`approved`. Broker-down dispatch degrades to `queued_stored/dispatched:false`.
 
 ## Gotchas — Read Before Editing
 
-- **Backend won't run standalone:** every file under `backend/` imports `app.*` from graxia os — don't try to `uvicorn backend.api...` without porting or vendoring the missing package. Automation scripts are the only standalone entrypoints.
-- **`clip_poster.py:8` path bug:** `CLIPS_DIR = Path(__file__).parent.parent.parent / "clips"` resolves to `C:\clips`, not `C:\auto-post\clips`. Fix to `parent.parent` before live use.
-- **`clip_poster.py --live` is a stub** — prints `would publish (implement upload_to_cdn first)`. Needs public URL upload before IG/FB APIs.
-- **Graph API version drift:** `meta_poster.py`+`instagram_agent.py` use `v21.0`, `facebook_agent.py` uses `v18.0` — unify when updating.
-- **Env var naming mismatch:** `automation/*` uses `META_*`, `backend/agents/social/facebook_agent.py` reads `FACEBOOK_*` via `settings` — set both or align.
-- **No git repo** here (`git status` fails). No CI/workflows; `run_daily.py` docstring references `.github/workflows/free-pipeline.yml` which doesn't exist in this folder.
-- **No opencode.json / lint / typecheck config** — don't assume `biome check` or `ruff` is configured.
+- **Docker ports:** this machine runs other stacks on 5432/6379 — use `POSTGRES_HOST_PORT=5433 REDIS_HOST_PORT=6380 docker compose up -d`. Docker Desktop here is unstable (daemon pipe dies; containers exit 255 after restarts) — re-check `docker compose ps` before any PG-dependent work.
+- **DATABASE_URL/CELERY_BROKER_URL don't persist between pwsh invocations** — set inline in every command.
+- **Env var naming:** unified on `META_*`; legacy agents bridge uppercase properties off `settings`.
+- **Open-mode auth:** empty `JWT_SECRET` + ENV≠production ⇒ every request acts as approver (loud warning at boot; hard refusal in production).
+- **`scheduled_at` naive ISO** from clients is interpreted as UTC (naive-vs-aware used to 500).
+- **TikTok unaudited apps:** SELF_ONLY only, ≤5 users/24h; PULL_FROM_URL requires domain ownership verified in TikTok for Developers.
+- **Meta Graph v23.0** valid until Oct 2027 (v21 removed Jan 2027 — already bumped).
+- **No lint/typecheck config** beyond tsc in frontend build; don't assume biome/ruff.
 - **`start.ps1` reinstalls every run** (`pip install -r requirements.txt` unconditionally).
-
-<!-- lean-ctx -->
-## lean-ctx
-
-Prefer lean-ctx MCP tools over native equivalents for token savings.
-Full rules: @LEAN-CTX.md
-<!-- /lean-ctx -->

@@ -125,3 +125,14 @@ def test_generate_viewer_403(client, monkeypatch):
         headers={"Authorization": f"Bearer {bad}"},
     )
     assert r.status_code == 403
+
+
+def test_production_without_jwt_secret_refuses_boot(monkeypatch):
+    """Fail-closed guard: open mode must never boot when ENV=production."""
+    from backend.main import app
+
+    monkeypatch.setattr(settings, "env", "production", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", "", raising=False)
+    with pytest.raises(RuntimeError, match="ENV=production requires JWT_SECRET"):
+        with TestClient(app):
+            pass

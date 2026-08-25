@@ -89,6 +89,8 @@ class ReelOut(BaseModel):
     public_url: str | None
     ig_media_id: str | None
     fb_reel_id: str | None
+    tiktok_publish_id: str | None = None
+    youtube_video_id: str | None = None
     scheduled_at: datetime | None
     error_message: str | None
     created_at: datetime

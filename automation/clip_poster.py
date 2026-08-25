@@ -40,7 +40,7 @@ async def post_to_fb_reel(video_path: Path, caption: str) -> dict:
     page_id = __import__("os").getenv("META_PAGE_ID", "")
     if not token or not page_id:
         return {"ok": False, "reason": "META_PAGE_TOKEN/PAGE_ID not set"}
-    url = f"https://graph.facebook.com/v21.0/{page_id}/video_reels"
+    url = f"https://graph.facebook.com/v23.0/{page_id}/video_reels"
     async with httpx.AsyncClient(timeout=120) as c:
         with open(video_path, "rb") as f:
             r = await c.post(
