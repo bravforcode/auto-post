@@ -469,6 +469,56 @@ class PublishRequest(BaseModel):
     article_id: UUID
 
 
+class ScheduleRequest(BaseModel):
+    article_id: UUID
+    scheduled_at: datetime
+
+
+@router.post("/schedule", status_code=202)
+async def schedule_article(db: DbSession, req: ScheduleRequest, current_user: ApproverUser) -> dict:
+    """Schedule a published-flow for an approved article (spec §2.3).
+
+    Validation per spec §4: scheduled_at must be in the future.
+    Dispatches publish_article_task with Celery `eta` when a broker is
+    reachable; otherwise the timestamp is stored and a beat/worker pass
+    (or manual POST /publish) picks it up later — response says which.
+    """
+    row = await db.get(ContentArticle, str(req.article_id))
+    if row is None:
+        raise HTTPException(status_code=404, detail="Article not found")
+    if row.status != "approved":
+        raise HTTPException(status_code=409, detail=f"Only approved articles can be scheduled (current: '{row.status}')")
+    if req.scheduled_at <= datetime.now(UTC):
+        raise HTTPException(status_code=422, detail="scheduled_at must be in the future")
+
+    row.scheduled_at = req.scheduled_at
+    dispatched = False
+    try:
+        from backend.tasks.content_engine_tasks import publish_article_task
+
+        publish_article_task.apply_async(
+            kwargs={"article_id": str(req.article_id)}, eta=req.scheduled_at
+        )
+        dispatched = True
+    except Exception as exc:  # noqa: BLE001 — broker down must not lose the schedule
+        await _audit(
+            db, entity_type="article", entity_id=str(req.article_id), action="schedule",
+            from_status="approved", to_status=None, actor_email=current_user.email,
+            review_notes=f"eta={req.scheduled_at.isoformat()} dispatch_failed={exc}",
+        )
+        await db.commit()
+        return {"status": "scheduled_stored", "dispatched": False,
+                "article_id": str(req.article_id), "scheduled_at": req.scheduled_at.isoformat()}
+    await _audit(
+        db, entity_type="article", entity_id=str(req.article_id), action="schedule",
+        from_status="approved", to_status=None, actor_email=current_user.email,
+        review_notes=f"eta={req.scheduled_at.isoformat()}",
+    )
+    await db.commit()
+    return {"status": "scheduled", "dispatched": dispatched,
+            "article_id": str(req.article_id), "scheduled_at": req.scheduled_at.isoformat()}
+
+
 @router.post("/generate", status_code=202)
 async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: ApproverUser) -> dict:
     """Queue an article generation job. Returns immediately (async Celery).

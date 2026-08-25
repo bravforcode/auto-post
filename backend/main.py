@@ -18,6 +18,7 @@ from backend.app.auth import ALL_ROLES, create_access_token
 from backend.app.config import settings
 from backend.app.database import Base, engine
 from backend.api.content_engine import router as content_router
+from backend.api.social import reels_router, social_router
 from backend.models.content_engine import (
     AffiliateClick,
     AffiliateProgram,
@@ -50,20 +51,23 @@ _STARTUP_TABLES = [
 async def lifespan(app: FastAPI):
     from sqlalchemy import inspect, text
 
+    # (table, column, DDL type) — columns added post-extraction; create_all
+    # never alters existing tables, so we ALTER when missing.
+    _MISSING_COLUMNS = [
+        ("content_articles", "scheduled_at", "DATETIME"),
+        ("reels_queue", "tiktok_publish_id", "VARCHAR(100)"),
+    ]
     async with engine.begin() as conn:
         for table in _STARTUP_TABLES:
             await conn.run_sync(Base.metadata.create_all, tables=[table])
-        # Lightweight column migration: create_all never alters existing tables.
-        # Ensures columns added post-extraction (e.g. scheduled_at) exist on
-        # databases created by earlier builds.
+
         def _add_missing(sync_conn):
             insp = inspect(sync_conn)
-            existing = {c["name"] for c in insp.get_columns("content_articles")}
-            if "scheduled_at" not in existing:
-                sync_conn.execute(
-                    text("ALTER TABLE content_articles ADD COLUMN scheduled_at DATETIME")
-                )
-                logger.info("startup: added content_articles.scheduled_at")
+            for table, column, ddl in _MISSING_COLUMNS:
+                existing = {c["name"] for c in insp.get_columns(table)}
+                if column not in existing:
+                    sync_conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+                    logger.info("startup: added %s.%s", table, column)
         await conn.run_sync(_add_missing)
     logger.info("startup: ensured %d tables", len(_STARTUP_TABLES))
     yield
@@ -84,6 +88,8 @@ app.add_middleware(
 )
 
 app.include_router(content_router, prefix="/api/v1")
+app.include_router(social_router, prefix="/api/v1")
+app.include_router(reels_router, prefix="/api/v1")
 
 
 @app.get("/healthz")

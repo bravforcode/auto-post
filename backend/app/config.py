@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     line_admin_user_id: str | None = None
     line_agent_enabled: bool = False
 
+    # --- TikTok Content Posting API (video only; text posts have no API) ---
+    tiktok_access_token: str = ""
+    tiktok_privacy_level: str = "SELF_ONLY"  # safe default; PUBLIC_TO_EVERYONE opt-in
+
     # --- Auth (JWT) ---
     jwt_secret: str = ""  # empty + development => open mode (local dev only)
     jwt_algorithm: str = "HS256"

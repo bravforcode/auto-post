@@ -329,8 +329,12 @@ async def _publish_social(post_id: str) -> dict[str, Any]:
                 row.error_message = json.dumps(result)[:500]
             await session.commit()
             return {"status": row.status, "result": result}
-        # tiktok: no upload API in standalone build — mark for manual posting
-        row.error_message = "tiktok auto-publish not available; post manually"
+        # tiktok: Content Posting API is VIDEO-only — a text script has nothing
+        # to upload. Video clips go through reels_queue/_publish_reel instead.
+        row.error_message = (
+            "TikTok has no text-post API; publish this script manually or attach "
+            "a video via reels_queue"
+        )
         await session.commit()
         return {"status": "manual_required", "channel": "tiktok"}
 
@@ -356,6 +360,7 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
 
             ig_result: dict[str, Any] = {}
             fb_result: dict[str, Any] = {}
+            tt_result: dict[str, Any] = {}
             if os.getenv("IG_USER_ID"):
                 from backend.agents.social.instagram_agent import InstagramAgent
 
@@ -371,15 +376,22 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
                 )
                 fb_result = r.json()
                 row.fb_reel_id = fb_result.get("id")
+            if settings.tiktok_access_token:
+                from backend.app.integrations.tiktok import TikTokClient
 
-            if not ig_result and not fb_result:
+                tt_result = await TikTokClient().publish_from_url(
+                    public_url, row.caption or "clip"
+                )
+                row.tiktok_publish_id = tt_result.get("publish_id")
+
+            if not ig_result and not fb_result and not tt_result:
                 row.status = "ready"  # uploaded but no credentials to publish
-                row.error_message = "uploaded to R2; no IG/FB credentials set"
+                row.error_message = "uploaded to R2; no IG/FB/TikTok credentials set"
             else:
                 row.status = "published"
                 row.published_at = datetime.now(UTC)
             await session.commit()
-            return {"status": row.status, "ig": ig_result, "fb": fb_result}
+            return {"status": row.status, "ig": ig_result, "fb": fb_result, "tiktok": tt_result}
         except Exception as exc:
             row.status = "failed"
             row.error_message = str(exc)[:500]

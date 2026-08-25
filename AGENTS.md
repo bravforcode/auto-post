@@ -77,3 +77,10 @@ Status flow: `pending → processing → draft → review → approved → publi
 - **No git repo** here (`git status` fails). No CI/workflows; `run_daily.py` docstring references `.github/workflows/free-pipeline.yml` which doesn't exist in this folder.
 - **No opencode.json / lint / typecheck config** — don't assume `biome check` or `ruff` is configured.
 - **`start.ps1` reinstalls every run** (`pip install -r requirements.txt` unconditionally).
+
+<!-- lean-ctx -->
+## lean-ctx
+
+Prefer lean-ctx MCP tools over native equivalents for token savings.
+Full rules: @LEAN-CTX.md
+<!-- /lean-ctx -->

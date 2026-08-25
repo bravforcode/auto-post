@@ -1,0 +1,134 @@
+/** Content Engine shell — auth bar + 3 tabs (Articles / Social / Reels).
+ * Replaces the original single-file component; article logic moved to
+ * tabs/ArticlesTab.tsx. RBAC per spec §2.1: buttons render only for roles
+ * holding the permission — server still enforces (defense in depth). */
+import { useState } from 'react'
+import { FileText, Film, LogOut, ShieldCheck, Video } from 'lucide-react'
+import { useAuth } from './auth'
+import type { Role } from './roles'
+import ArticlesTab from './tabs/ArticlesTab'
+import SocialTab from './tabs/SocialTab'
+import ReelsTab from './tabs/ReelsTab'
+
+const ROLES: Role[] = ['viewer', 'editor', 'approver']
+
+function AuthBar() {
+  const { token, role, signInDev, signInPaste, signOut } = useAuth()
+  const [email, setEmail] = useState('dev@local')
+  const [pick, setPick] = useState<Role>('approver')
+  const [paste, setPaste] = useState('')
+  const [err, setErr] = useState<string | null>(null)
+
+  if (token && role) {
+    return (
+      <div className="flex items-center gap-2 rounded-xl border bg-white px-3 py-2 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+        <ShieldCheck size={16} className="text-green-600" />
+        <span className="text-sm font-medium text-gray-700 dark:text-gray-200" data-testid="role-badge">
+          {role}
+        </span>
+        <button
+          onClick={signOut}
+          data-testid="sign-out"
+          className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700"
+        >
+          <LogOut size={12} /> Sign out
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border bg-white px-3 py-2 shadow-sm dark:border-gray-700 dark:bg-gray-800">
+      <input
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        placeholder="email"
+        data-testid="auth-email"
+        className="rounded-lg border px-2 py-1 text-xs dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+      />
+      <select
+        value={pick}
+        onChange={(e) => setPick(e.target.value as Role)}
+        data-testid="auth-role"
+        className="rounded-lg border px-2 py-1 text-xs dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+      >
+        {ROLES.map((r) => (
+          <option key={r} value={r}>
+            {r}
+          </option>
+        ))}
+      </select>
+      <button
+        onClick={() => signInDev(email, pick).catch((e: Error) => setErr(e.message))}
+        data-testid="auth-dev-signin"
+        className="rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700"
+      >
+        Get dev token
+      </button>
+      <span className="text-xs text-gray-400">or</span>
+      <input
+        value={paste}
+        onChange={(e) => setPaste(e.target.value)}
+        placeholder="paste JWT"
+        data-testid="auth-paste"
+        className="w-56 rounded-lg border px-2 py-1 text-xs dark:border-gray-600 dark:bg-gray-700 dark:text-white"
+      />
+      <button
+        onClick={() => paste && signInPaste(paste)}
+        className="rounded-lg border px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
+      >
+        Use token
+      </button>
+      {err && <span className="text-xs text-red-500">{err}</span>}
+    </div>
+  )
+}
+
+type TabKey = 'articles' | 'social' | 'reels'
+
+export default function ContentEngine() {
+  const [tab, setTab] = useState<TabKey>('articles')
+
+  const tabs: { key: TabKey; label: string; icon: typeof FileText }[] = [
+    { key: 'articles', label: 'Articles', icon: FileText },
+    { key: 'social', label: 'Social', icon: Video },
+    { key: 'reels', label: 'Reels', icon: Film },
+  ]
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 p-6" data-testid="content-engine">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Content Engine</h1>
+          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+            Approval queue &amp; publishing — articles, social posts, reels
+          </p>
+        </div>
+        <AuthBar />
+      </div>
+
+      <div className="flex gap-1 rounded-xl border bg-white p-1 shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="tab-bar">
+        {tabs.map(({ key, label, icon: Icon }) => (
+          <button
+            key={key}
+            onClick={() => setTab(key)}
+            data-testid={`tab-${key}`}
+            aria-selected={tab === key}
+            role="tab"
+            className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium transition ${
+              tab === key
+                ? 'bg-blue-600 text-white'
+                : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700'
+            }`}
+          >
+            <Icon size={14} /> {label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'articles' && <ArticlesTab />}
+      {tab === 'social' && <SocialTab />}
+      {tab === 'reels' && <ReelsTab />}
+    </div>
+  )
+}

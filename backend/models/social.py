@@ -55,6 +55,7 @@ class ReelQueueItem(Base):
     public_url: Mapped[str | None] = mapped_column(String(1024))
     ig_media_id: Mapped[str | None] = mapped_column(String(100))
     fb_reel_id: Mapped[str | None] = mapped_column(String(100))
+    tiktok_publish_id: Mapped[str | None] = mapped_column(String(100))
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     error_message: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
