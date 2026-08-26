@@ -52,12 +52,39 @@ def _post(url: str, data: dict) -> tuple[int, str]:
         return e.code, e.read().decode("utf-8", "replace")
 
 
+def _post_auth(url: str, data: dict, token: str) -> tuple[int, str]:
+    body = json.dumps(data).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Content-Type": "application/json; charset=UTF-8",
+        "Authorization": f"Bearer {token}",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.status, r.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")
+
+
 def record(name: str, ok: bool, detail: str) -> None:
     RESULTS.append((name, ok, detail))
     print(f"[{'PASS' if ok else 'FAIL'}] {name}\n       {detail}")
 
 
+def _load_dotenv() -> None:
+    """Populate os.environ from repo .env without overriding real env vars."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    if not os.path.exists(path):
+        return
+    for line in open(path, encoding="utf-8"):
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, _, v = line.partition("=")
+        os.environ.setdefault(k.strip(), v.strip())
+
+
 def main() -> None:
+    _load_dotenv()
     ap = argparse.ArgumentParser()
     ap.add_argument("--client-id", default=os.getenv("YOUTUBE_CLIENT_ID", ""))
     ap.add_argument("--client-secret", default=os.getenv("YOUTUBE_CLIENT_SECRET", ""))
@@ -167,6 +194,39 @@ def main() -> None:
     ok5 = code == 401
     record("[5] resumable upload endpoint", ok5,
            f"HTTP {code} ({'auth enforced as documented' if ok5 else 'unexpected'})")
+
+    # ── [6] LIVE init with real token (catches api-disabled / no-channel) ──
+    if args.client_id and args.client_secret and args.refresh_token:
+        code4, body4 = _post(TOKEN_URL, {
+            "client_id": args.client_id, "client_secret": args.client_secret,
+            "refresh_token": args.refresh_token, "grant_type": "refresh_token",
+        })
+        if code4 == 200:
+            tok = json.loads(body4)["access_token"]
+            code6, body6 = _post(
+                UPLOAD_INIT + "?uploadType=resumable&part=snippet,status",
+                {"snippet": {"title": "probe"}, "status": {"privacyStatus": "private"}},
+            ) if False else _post_auth(UPLOAD_INIT + "?uploadType=resumable&part=snippet,status",
+                                       {"snippet": {"title": "probe"}, "status": {"privacyStatus": "private"}},
+                                       tok)
+            if code6 == 200:
+                record("[6] LIVE upload init", True, "session created — READY TO UPLOAD")
+            else:
+                reason = ""
+                try:
+                    reason = json.loads(body6)["error"]["errors"][0]["reason"]
+                except Exception:
+                    reason = body6[:120]
+                hint = {
+                    "youtubeSignupRequired":
+                        "the consented Google account has NO YouTube channel — "
+                        "rerun setup_youtube_oauth.py and pick the account that owns your channel",
+                    "forbidden": "YouTube Data API v3 likely not enabled on the OAuth client's project "
+                                 "(enable via console link in check [2], using THAT project)",
+                }.get(reason, "see message")
+                record("[6] LIVE upload init", False, f"HTTP {code6} {reason} — {hint}")
+        else:
+            record("[6] LIVE upload init", False, "skipped — token exchange failed above")
 
     failed = [n for n, ok, _ in RESULTS if not ok]
     print("\n== SUMMARY ==")

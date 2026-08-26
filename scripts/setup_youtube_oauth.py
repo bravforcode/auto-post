@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import httpx
+import os
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -30,7 +31,7 @@ from _yt_common import (
 )
 
 REDIRECT = "http://localhost:8765"
-SCOPE = "https://www.googleapis.com/auth/youtube.upload"
+SCOPE = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/userinfo.email"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
@@ -73,7 +74,7 @@ def preflight(client_id: str) -> None:
             "  enabled YouTube Data API v3 — create/reuse an OAuth client ID there.\n"
             "  Or run scripts/youtube_doctor.py for layer-by-layer diagnosis."
         )
-    print("[preflight] client_id recognised by Google ✓")
+    print("[preflight] client_id recognised by Google [OK]")
 
 
 def main() -> None:
@@ -81,6 +82,8 @@ def main() -> None:
     ap.add_argument("--client-id", default="")
     ap.add_argument("--client-secret", default="")
     ap.add_argument("--client-json", default="", help="downloaded OAuth client_secret_*.json (preferred)")
+    ap.add_argument("--save-code", default="", help="phase 1: consent then write auth code to FILE and exit")
+    ap.add_argument("--exchange", default="", help="phase 2: read code file from --save-code and finish")
     args = ap.parse_args()
 
     if args.client_json:
@@ -98,6 +101,14 @@ def main() -> None:
         print(f"[preflight] loaded OAuth client from JSON ({args.client_id[:28]}...)")
 
     preflight(args.client_id)
+
+    # ── phase 2: exchange saved code ────────────────────────────────────
+    if args.exchange:
+        import json as _json
+
+        saved = _json.loads(open(args.exchange, encoding="utf-8").read())
+        _finish_exchange(args.client_id, args.client_secret, saved["code"])
+        return
 
     srv = HTTPServer(("localhost", 8765), _Handler)
     url = AUTH_URL + "?" + urllib.parse.urlencode(
@@ -117,12 +128,24 @@ def main() -> None:
     if _captured.get("error") or not _captured.get("code"):
         raise SystemExit(f"consent failed: {_captured}")
 
+    if args.save_code:
+        import json as _json
+
+        with open(args.save_code, "w", encoding="utf-8") as f:
+            _json.dump({"code": _captured["code"]}, f)
+        print(f"[phase1] auth code saved to {args.save_code} — now run with --exchange {args.save_code}")
+        return
+
+    _finish_exchange(args.client_id, args.client_secret, _captured["code"])
+
+
+def _finish_exchange(client_id: str, client_secret: str, code: str) -> None:
     r = httpx.post(
         TOKEN_URL,
         data={
-            "client_id": args.client_id,
-            "client_secret": args.client_secret,
-            "code": _captured["code"],
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "code": code,
             "grant_type": "authorization_code",
             "redirect_uri": REDIRECT,
         },
@@ -130,7 +153,10 @@ def main() -> None:
         timeout=30,
     )
     if r.status_code != 200:
-        msg = r.json().get("error_description", r.text[:200]) if r.headers.get("content-type", "").startswith("application/json") else r.text[:200]
+        try:
+            msg = r.json().get("error_description", r.text[:200])
+        except Exception:
+            msg = r.text[:200]
         raise SystemExit(f"token exchange failed ({r.status_code}): {msg}")
     tok = r.json()
     if "refresh_token" not in tok:
@@ -138,12 +164,36 @@ def main() -> None:
             "no refresh_token returned — revoke the app at "
             "https://myaccount.google.com/permissions and rerun (needs prompt=consent)"
         )
-    print("\n# add these lines to C:\\auto-post\\.env")
-    print(f"YOUTUBE_CLIENT_ID={args.client_id}")
-    print(f"YOUTUBE_CLIENT_SECRET={args.client_secret}")
-    print(f"YOUTUBE_REFRESH_TOKEN={tok['refresh_token']}")
-    print("\nthen verify everything end-to-end:")
-    print("  .\\venv\\Scripts\\python.exe scripts\\youtube_doctor.py")
+    # Show WHICH account consented — wrong-account mistakes end here.
+    try:
+        who = httpx.get(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {tok['access_token']}"},
+            timeout=20,
+        ).json()
+        print(f"[consent] authorised account: {who.get('email', '?')}")
+    except Exception:
+        pass
+    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    lines = {
+        "YOUTUBE_CLIENT_ID": client_id,
+        "YOUTUBE_CLIENT_SECRET": client_secret,
+        "YOUTUBE_REFRESH_TOKEN": tok["refresh_token"],
+    }
+    existing = open(env_path, encoding="utf-8").read() if os.path.exists(env_path) else ""
+    out = existing.rstrip("\n")
+    for k, v in lines.items():
+        import re as _re
+
+        pat = _re.compile(rf"^{k}=.*$", _re.M)
+        if pat.search(out):
+            out = pat.sub(f"{k}={v}", out)
+        else:
+            out += ("\n" if out else "") + f"{k}={v}"
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write(out + "\n")
+    print(f"[done] wrote {list(lines)} to {env_path}")
+    print("verify: .\\venv\\Scripts\\python.exe scripts\\youtube_doctor.py")
 
 
 if __name__ == "__main__":
