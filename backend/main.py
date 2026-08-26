@@ -27,6 +27,7 @@ from backend.models.content_engine import (
     ContentKeyword,
     RevenueSnapshot,
 )
+from backend.models.ml import EmbeddingCache, PromptVersion
 from backend.models.opportunity import Opportunity
 from backend.models.social import ApprovalAuditLog, ReelQueueItem, SocialPost
 from backend.models.user import User
@@ -45,6 +46,8 @@ _STARTUP_TABLES = [
     SocialPost.__table__,
     ReelQueueItem.__table__,
     ApprovalAuditLog.__table__,
+    EmbeddingCache.__table__,
+    PromptVersion.__table__,
 ]
 
 

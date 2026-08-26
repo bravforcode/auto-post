@@ -2,12 +2,138 @@
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from decimal import Decimal
 from typing import Any
 
 from backend.app.ai.client import AIClient
 from backend.app.ai.models import ChatMessage, MessageRole
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Prompt templates v1 — source of truth for scripts/seed_prompt_versions.py.
+# generate_article_outline / write_article_section read the newest version of
+# each template from the prompt_versions table (migration 0006) and fall back
+# to these hardcoded constants when the table is empty/unreadable (see
+# get_active_prompt). User/system templates are str.format templates: single
+# braces are placeholders, doubled braces are literal JSON braces.
+# ---------------------------------------------------------------------------
+
+PROMPT_VERSION = 1
+
+OUTLINE_SYSTEM_PROMPT_V1 = (
+    "You are an expert SEO content strategist with 10+ years experience. "
+    "Create a detailed, conversion-optimized article outline. "
+    "Return ONLY valid JSON — no markdown, no explanation."
+)
+
+OUTLINE_USER_PROMPT_V1 = """
+Keyword: {keyword}
+Language: {language}
+Site Type: {site}
+Content Type: {content_type}
+Target Length: {word_count} words
+
+Return JSON structure:
+{{
+  "title": "SEO-optimized H1 title (60 chars max)",
+  "meta_description": "155-char meta description with keyword",
+  "slug": "url-friendly-slug",
+  "sections": [
+    {{
+      "heading": "H2 heading text",
+      "type": "intro|body|comparison|list|faq|conclusion",
+      "word_count": 200,
+      "subheadings": ["H3 text"]
+    }}
+  ],
+  "faq": [
+    {{"q": "question", "a": "brief answer"}}
+  ],
+  "affiliate_opportunities": ["slug1", "slug2"],
+  "schema_type": "Article|HowTo|FAQPage|Review",
+  "lsi_keywords": ["related term 1", "related term 2"]
+}}
+"""
+
+SECTION_SYSTEM_PROMPT_V1 = (
+    "You are a professional content writer specializing in {site} content. "
+    "Write naturally, helpfully, and with genuine expertise. "
+    "Rules:\n"
+    "- Never mention AI wrote this\n"
+    "- No fluff — every sentence must add value\n"
+    "- Include specific examples, numbers, or real-world applications\n"
+    "- Language: {language} (if Thai, write authentic Thai, NOT Google Translate)\n"
+    "- Aim for E-E-A-T signals (Experience, Expertise, Authoritativeness, Trust)"
+)
+
+SECTION_USER_PROMPT_V1 = """
+Article topic: {keyword}
+Section to write: {heading}
+Section type: {section_type}
+Target word count: {word_count}
+LSI keywords to naturally include: {lsi_keywords}
+
+Write this section now:
+"""
+
+# task_name -> v1 template (task_names are stable DB identifiers)
+PROMPT_TEMPLATES: dict[str, str] = {
+    "article_outline_system": OUTLINE_SYSTEM_PROMPT_V1,
+    "article_outline_user": OUTLINE_USER_PROMPT_V1,
+    "article_section_system": SECTION_SYSTEM_PROMPT_V1,
+    "article_section_user": SECTION_USER_PROMPT_V1,
+}
+
+_prompt_warned: set[str] = set()
+
+
+def _warn_prompt_fallback(task_name: str, reason: str) -> None:
+    if task_name not in _prompt_warned:
+        _prompt_warned.add(task_name)
+        logger.warning("prompt_versions: hardcoded v1 active for %s (%s)", task_name, reason)
+
+
+async def get_active_prompt(task_name: str, fallback: str) -> str:
+    """Newest prompt_versions.template for task_name.
+
+    Fallback contract: when the table is empty, the task has no row, or the
+    DB is unavailable/not yet migrated, returns the hardcoded v1 constant —
+    generation NEVER blocks on prompt-versioning infrastructure.
+    """
+    try:
+        from sqlalchemy import select
+
+        from backend.app.database import AsyncSessionLocal
+        from backend.models.ml import PromptVersion
+
+        async with AsyncSessionLocal() as session:
+            row = (
+                await session.execute(
+                    select(PromptVersion)
+                    .where(PromptVersion.task_name == task_name)
+                    .order_by(PromptVersion.version.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+        if row is not None and row.template:
+            return row.template
+        _warn_prompt_fallback(task_name, "no rows in prompt_versions")
+    except Exception as exc:
+        _warn_prompt_fallback(task_name, f"table unavailable: {exc}")
+    return fallback
+
+
+def _format_template(template: str, fallback: str, **kwargs: Any) -> str:
+    """str.format with graceful fallback to the v1 template when a custom
+    template from the DB has missing/extra placeholders."""
+    try:
+        return template.format(**kwargs)
+    except (KeyError, IndexError, ValueError) as exc:
+        logger.warning("prompt_versions: broken template (%s) — using v1", exc)
+        return fallback.format(**kwargs)
 
 # ---------------------------------------------------------------------------
 # Keyword research templates (programmatic SEO)
@@ -91,44 +217,31 @@ async def generate_article_outline(
     language: str,
     content_type: str = "article",
     word_count: int = 2000,
-) -> dict[str, Any]:
-    """Generate a structured article outline using the AI client."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Generate a structured article outline using the AI client.
+
+    Returns (outline, usage) — usage is the raw token-usage dict from the API
+    call (empty dict when unavailable). Prompts come from the prompt_versions
+    table via get_active_prompt with hardcoded v1 fallback; _format_template
+    keeps v1 output byte-identical to the previous f-string prompts.
+    """
     client = AIClient()
 
-    system_prompt = (
-        "You are an expert SEO content strategist with 10+ years experience. "
-        "Create a detailed, conversion-optimized article outline. "
-        "Return ONLY valid JSON — no markdown, no explanation."
+    system_prompt = _format_template(
+        await get_active_prompt("article_outline_system", OUTLINE_SYSTEM_PROMPT_V1),
+        OUTLINE_SYSTEM_PROMPT_V1,
+        site=site,
+        language=language,
     )
-
-    user_prompt = f"""
-Keyword: {keyword}
-Language: {language}
-Site Type: {site}
-Content Type: {content_type}
-Target Length: {word_count} words
-
-Return JSON structure:
-{{
-  "title": "SEO-optimized H1 title (60 chars max)",
-  "meta_description": "155-char meta description with keyword",
-  "slug": "url-friendly-slug",
-  "sections": [
-    {{
-      "heading": "H2 heading text",
-      "type": "intro|body|comparison|list|faq|conclusion",
-      "word_count": 200,
-      "subheadings": ["H3 text"]
-    }}
-  ],
-  "faq": [
-    {{"q": "question", "a": "brief answer"}}
-  ],
-  "affiliate_opportunities": ["slug1", "slug2"],
-  "schema_type": "Article|HowTo|FAQPage|Review",
-  "lsi_keywords": ["related term 1", "related term 2"]
-}}
-"""
+    user_prompt = _format_template(
+        await get_active_prompt("article_outline_user", OUTLINE_USER_PROMPT_V1),
+        OUTLINE_USER_PROMPT_V1,
+        keyword=keyword,
+        language=language,
+        site=site,
+        content_type=content_type,
+        word_count=word_count,
+    )
 
     messages = [
         ChatMessage(role=MessageRole.SYSTEM, content=system_prompt),
@@ -146,7 +259,7 @@ Return JSON structure:
     # Extract JSON from potential markdown fences
     cleaned = re.sub(r"^```json\s*|\s*```$", "", raw.strip(), flags=re.MULTILINE)
     outline = json.loads(cleaned)
-    return outline
+    return outline, result.get("usage") or {}
 
 
 async def write_article_section(
@@ -157,30 +270,32 @@ async def write_article_section(
     language: str,
     site: str,
     lsi_keywords: list[str],
+    usage_sink: list[dict[str, Any]] | None = None,
 ) -> str:
-    """Write a single article section using the AI client."""
+    """Write a single article section using the AI client.
+
+    usage_sink: optional list — the raw token-usage dict from this call is
+    appended to it so generate_full_article can accumulate across sections.
+    Prompts come from prompt_versions via get_active_prompt with hardcoded v1
+    fallback; _format_template keeps v1 output byte-identical.
+    """
     client = AIClient()
 
-    system_prompt = (
-        f"You are a professional content writer specializing in {site} content. "
-        "Write naturally, helpfully, and with genuine expertise. "
-        "Rules:\n"
-        "- Never mention AI wrote this\n"
-        "- No fluff — every sentence must add value\n"
-        "- Include specific examples, numbers, or real-world applications\n"
-        f"- Language: {language} (if Thai, write authentic Thai, NOT Google Translate)\n"
-        "- Aim for E-E-A-T signals (Experience, Expertise, Authoritativeness, Trust)"
+    system_prompt = _format_template(
+        await get_active_prompt("article_section_system", SECTION_SYSTEM_PROMPT_V1),
+        SECTION_SYSTEM_PROMPT_V1,
+        site=site,
+        language=language,
     )
-
-    user_prompt = f"""
-Article topic: {keyword}
-Section to write: {heading}
-Section type: {section_type}
-Target word count: {word_count}
-LSI keywords to naturally include: {', '.join(lsi_keywords[:5])}
-
-Write this section now:
-"""
+    user_prompt = _format_template(
+        await get_active_prompt("article_section_user", SECTION_USER_PROMPT_V1),
+        SECTION_USER_PROMPT_V1,
+        keyword=keyword,
+        heading=heading,
+        section_type=section_type,
+        word_count=word_count,
+        lsi_keywords=", ".join(lsi_keywords[:5]),
+    )
 
     messages = [
         ChatMessage(role=MessageRole.SYSTEM, content=system_prompt),
@@ -194,6 +309,8 @@ Write this section now:
         task_type="chat",
     )
 
+    if usage_sink is not None:
+        usage_sink.append(result.get("usage") or {})
     return result.get("content", "")
 
 
@@ -204,17 +321,32 @@ async def generate_full_article(
     content_type: str = "article",
     word_count: int = 2000,
 ) -> dict[str, Any]:
-    """Full pipeline: outline → parallel sections → assemble → affiliate inject."""
+    """Full pipeline: outline → parallel sections → assemble → affiliate inject.
+
+    Token accounting: accumulates prompt/completion usage across the outline
+    call and every section call, returned as generation_tokens (+_prompt/_completion
+    variants) for persistence on ContentArticle.generation_tokens.
+    """
+
+    def _tok(usage: dict[str, Any], key: str) -> int:
+        try:
+            return int(usage.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
     # Step 1: Generate outline
-    outline = await generate_article_outline(
+    outline, outline_usage = await generate_article_outline(
         keyword=keyword, site=site, language=language,
         content_type=content_type, word_count=word_count,
     )
+    prompt_tokens = _tok(outline_usage, "prompt_tokens")
+    completion_tokens = _tok(outline_usage, "completion_tokens")
 
     sections = outline.get("sections", [])
     lsi_keywords = outline.get("lsi_keywords", [])
 
-    # Step 2: Write all sections in parallel
+    # Step 2: Write all sections in parallel (usage_sink collects per-call usage)
+    section_usage: list[dict[str, Any]] = []
     tasks = []
     for section in sections:
         tasks.append(
@@ -226,10 +358,15 @@ async def generate_full_article(
                 language=language,
                 site=site,
                 lsi_keywords=lsi_keywords,
+                usage_sink=section_usage,
             )
         )
 
     section_results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    for usage in section_usage:
+        prompt_tokens += _tok(usage, "prompt_tokens")
+        completion_tokens += _tok(usage, "completion_tokens")
 
     # Step 3: Assemble
     assembled_sections = []
@@ -272,6 +409,9 @@ async def generate_full_article(
         "faq": faq_items,
         "lsi_keywords": lsi_keywords,
         "target_keyword": keyword,
+        "generation_tokens": (prompt_tokens + completion_tokens) or None,
+        "generation_prompt_tokens": prompt_tokens or None,
+        "generation_completion_tokens": completion_tokens or None,
     }
 
 

@@ -52,4 +52,11 @@ class AIClient:
                 json.loads(content)
             except json.JSONDecodeError:
                 pass  # caller handles its own parsing fallbacks
-        return {"content": content, "model": data.get("model"), "task_type": task_type}
+        return {
+            "content": content,
+            "model": data.get("model"),
+            "task_type": task_type,
+            # prompt_tokens/completion_tokens when the API returns usage —
+            # consumed by generate_full_article for generation_tokens tracking
+            "usage": data.get("usage") or {},
+        }

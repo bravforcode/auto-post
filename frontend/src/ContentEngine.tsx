@@ -5,6 +5,7 @@
 import { useState } from 'react'
 import { FileText, Film, LogOut, ShieldCheck, Video } from 'lucide-react'
 import { useAuth } from './auth'
+import { ThemeToggle } from './theme'
 import type { Role } from './roles'
 import ArticlesTab from './tabs/ArticlesTab'
 import SocialTab from './tabs/SocialTab'
@@ -104,10 +105,13 @@ export default function ContentEngine() {
             Approval queue &amp; publishing — articles, social posts, reels
           </p>
         </div>
-        <AuthBar />
+        <div className="flex flex-wrap items-center gap-2">
+          <ThemeToggle />
+          <AuthBar />
+        </div>
       </div>
 
-      <div className="flex gap-1 rounded-xl border bg-white p-1 shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="tab-bar">
+      <div className="ap-tabbar flex gap-1 overflow-x-auto rounded-xl border bg-white p-1 shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="tab-bar">
         {tabs.map(({ key, label, icon: Icon }) => (
           <button
             key={key}

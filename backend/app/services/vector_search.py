@@ -12,6 +12,7 @@ Both log once. Caller (content_engine_tasks.py:62-73) also tolerates absence.
 Verification without an OpenAI key: tests inject embeddings directly and call
 `find_duplicate_id` (the SQL path) — proving the vector query itself.
 """
+import hashlib
 import logging
 import os
 
@@ -34,12 +35,76 @@ def _warn_once(key: str, msg: str) -> None:
         logger.warning("%s", msg)
 
 
+def _cache_key(text: str) -> str:
+    """sha256 over exactly what gets embedded: model|dims|text[:8000]."""
+    payload = f"{EMBEDDING_MODEL}|{EMBEDDING_DIMS}|{text[:8000]}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+async def _cache_get(text_hash: str) -> list[float] | None:
+    """Cached embedding if present and well-formed; None on miss/corrupt row."""
+    from backend.models.ml import EmbeddingCache
+
+    async with AsyncSessionLocal() as session:
+        row = (
+            await session.execute(
+                select(EmbeddingCache).where(EmbeddingCache.text_hash == text_hash)
+            )
+        ).scalar_one_or_none()
+    if row is None or row.embedding is None:
+        return None
+    vec = list(row.embedding)
+    if len(vec) != EMBEDDING_DIMS or not all(isinstance(x, (int, float)) for x in vec):
+        logger.warning("embedding_cache: corrupt row %s… ignored — re-embedding", text_hash[:12])
+        return None
+    return vec
+
+
+async def _cache_put(text_hash: str, vector: list[float]) -> None:
+    """Insert-or-repair one cache row (unique key → update, never a 2nd insert)."""
+    from backend.models.ml import EmbeddingCache
+
+    async with AsyncSessionLocal() as session:
+        row = (
+            await session.execute(
+                select(EmbeddingCache).where(EmbeddingCache.text_hash == text_hash)
+            )
+        ).scalar_one_or_none()
+        if row is None:
+            session.add(
+                EmbeddingCache(
+                    text_hash=text_hash,
+                    model=EMBEDDING_MODEL,
+                    dims=EMBEDDING_DIMS,
+                    embedding=vector,
+                )
+            )
+        else:  # e.g. repairing a corrupt row under the same hash
+            row.embedding = vector
+            row.model = EMBEDDING_MODEL
+            row.dims = EMBEDDING_DIMS
+        await session.commit()
+
+
 async def embed_text(text: str) -> list[float] | None:
-    """Embed via OpenAI; None when unavailable (degraded)."""
+    """Embed via OpenAI; None when unavailable (degraded).
+
+    Cache-first: sha256(model|dims|text[:8000]) is looked up in the
+    embedding_cache table BEFORE calling the API; successful responses are
+    stored back. Any cache error logs a warning and falls through to the
+    direct API call — caching must never break embedding.
+    """
     key = settings.openai_api_key or os.getenv("OPENAI_API_KEY", "")
     if not key:
         _warn_once("nokey", "vector_search: no OPENAI_API_KEY — semantic dedup disabled")
         return None
+    text_hash = _cache_key(text)
+    try:
+        cached = await _cache_get(text_hash)
+        if cached is not None:
+            return cached
+    except Exception as exc:
+        logger.warning("embedding_cache: lookup failed (%s) — direct call", exc)
     async with httpx.AsyncClient(timeout=30) as client:
         r = await client.post(
             "https://api.openai.com/v1/embeddings",
@@ -47,7 +112,12 @@ async def embed_text(text: str) -> list[float] | None:
             json={"model": EMBEDDING_MODEL, "input": text[:8000], "dimensions": EMBEDDING_DIMS},
         )
     r.raise_for_status()
-    return r.json()["data"][0]["embedding"]
+    vector = r.json()["data"][0]["embedding"]
+    try:
+        await _cache_put(text_hash, vector)
+    except Exception as exc:
+        logger.warning("embedding_cache: store failed (%s)", exc)
+    return vector
 
 
 async def find_duplicate_id(

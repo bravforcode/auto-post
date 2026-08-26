@@ -5,6 +5,7 @@ import { CheckCircle, Send } from 'lucide-react'
 import { apiFetch } from '../api'
 import { useAuth } from '../auth'
 import { can } from '../roles'
+import { useToast } from '../toast'
 
 interface Reel {
   id: string
@@ -37,6 +38,7 @@ export default function ReelsTab() {
   const [clipPath, setClipPath] = useState('')
   const [caption, setCaption] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const toast = useToast()
 
   const { data, isLoading } = useQuery<ReelList>({
     queryKey: ['reels_queue'],
@@ -56,18 +58,34 @@ export default function ReelsTab() {
       setClipPath('')
       setCaption('')
       invalidate()
+      toast('success', 'Reel added to queue')
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
   const approveMutation = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/reels/${id}/approve`, { method: 'PATCH' }),
-    onSuccess: invalidate,
-    onError: (e: Error) => setError(e.message),
+    onSuccess: () => {
+      invalidate()
+      toast('success', 'Reel approved')
+    },
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
   const publishMutation = useMutation({
     mutationFn: (id: string) => apiFetch(`/api/v1/reels/${id}/publish`, { method: 'POST' }),
-    onSuccess: invalidate,
-    onError: (e: Error) => setError(e.message),
+    onSuccess: () => {
+      invalidate()
+      toast('success', 'Reel published')
+    },
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
 
   return (

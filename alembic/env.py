@@ -18,6 +18,7 @@ from backend.app.database import Base
 import backend.models.user  # noqa: F401
 import backend.models.opportunity  # noqa: F401
 import backend.models.content_engine  # noqa: F401
+import backend.models.ml  # noqa: F401
 import backend.models.social  # noqa: F401
 
 config = context.config

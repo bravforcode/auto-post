@@ -1,7 +1,7 @@
 /** Articles tab — ported from original frontend/ContentEngine.tsx (stats,
  * draft queue, preview modal) + NEW: approved list with Publish/Schedule
  * actions (spec §2.3) gated by RBAC. */
-import { useState } from 'react'
+import { useState, type KeyboardEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
@@ -17,6 +17,7 @@ import {
 import { apiFetch } from '../api'
 import { useAuth } from '../auth'
 import { can } from '../roles'
+import { useToast } from '../toast'
 
 interface Article {
   id: string
@@ -104,6 +105,7 @@ export default function ArticlesTab() {
   const [scheduleFor, setScheduleFor] = useState<string | null>(null)
   const [scheduleAt, setScheduleAt] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const toast = useToast()
 
   const { data: stats, isLoading: statsLoading } = useQuery<Stats>({
     queryKey: ['content_stats'],
@@ -141,8 +143,12 @@ export default function ArticlesTab() {
     onSuccess: () => {
       invalidate()
       setPreviewArticle(null)
+      toast('success', 'Article approved')
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
   const rejectMutation = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason: string }) =>
@@ -155,14 +161,24 @@ export default function ArticlesTab() {
       setShowRejectInput(null)
       setRejectReason('')
       setPreviewArticle(null)
+      toast('success', 'Article rejected')
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
   const publishMutation = useMutation({
     mutationFn: (id: string) =>
       apiFetch(`/api/v1/content/articles/${id}/publish`, { method: 'POST' }),
-    onSuccess: () => invalidate(),
-    onError: (e: Error) => setError(e.message),
+    onSuccess: () => {
+      invalidate()
+      toast('success', 'Article published')
+    },
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
   const scheduleMutation = useMutation({
     mutationFn: ({ id, at }: { id: string; at: string }) =>
@@ -174,9 +190,29 @@ export default function ArticlesTab() {
       invalidate()
       setScheduleFor(null)
       setScheduleAt('')
+      toast('success', 'Publish scheduled')
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
+
+  const isTypingTarget = (t: EventTarget | null) =>
+    t instanceof HTMLElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)
+  const onDraftKey = (e: KeyboardEvent<HTMLTableRowElement>, id: string) => {
+    if (isTypingTarget(e.target)) return
+    if (e.key === 'a' && can(role, 'approve')) approveMutation.mutate(id)
+    else if (e.key === 'r' && can(role, 'reject')) setShowRejectInput(id)
+  }
+  const onApprovedKey = (e: KeyboardEvent<HTMLDivElement>, id: string) => {
+    if (isTypingTarget(e.target)) return
+    if (e.key === 'p' && can(role, 'publish')) publishMutation.mutate(id)
+    else if (e.key === 's' && can(role, 'schedule')) {
+      setScheduleFor(id)
+      setTimeout(() => document.getElementById(`schedule-input-${id}`)?.focus(), 0)
+    }
+  }
 
   const statCards = [
     { label: 'Articles Published', value: stats?.published_articles ?? 0, icon: FileText, color: 'blue' },
@@ -207,7 +243,7 @@ export default function ArticlesTab() {
         />
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="ap-stats grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {statCards.map((card) => {
           const Icon = card.icon
           return (
@@ -246,7 +282,7 @@ export default function ArticlesTab() {
           <div className="p-8 text-center text-sm text-gray-400">No drafts pending review. Pipeline is clear ✓</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="ap-table w-full text-sm">
               <thead className="bg-gray-50 dark:bg-gray-700/50">
                 <tr>
                   <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Title</th>
@@ -257,13 +293,16 @@ export default function ArticlesTab() {
               </thead>
               <tbody className="divide-y dark:divide-gray-700">
                 {drafts.items.map((a) => (
-                  <tr key={a.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/30">
-                    <td className="max-w-xs px-4 py-3 font-medium text-gray-900 dark:text-white"><p className="truncate">{a.title}</p></td>
-                    <td className="px-4 py-3">
+                  <tr key={a.id} tabIndex={0} data-testid={`draft-row-${a.id}`} onKeyDown={(e) => onDraftKey(e, a.id)} className="outline-none hover:bg-gray-50 focus-visible:bg-gray-100 dark:hover:bg-gray-700/30 dark:focus-visible:bg-gray-700/40">
+                    <td data-label="Title" className="max-w-xs px-4 py-3 font-medium text-gray-900 dark:text-white">
+                      <p className="truncate">{a.title}</p>
+                      <p className="text-[10px] uppercase tracking-wide text-gray-400 opacity-70">[a]pprove · [r]eject</p>
+                    </td>
+                    <td data-label="Site" className="px-4 py-3">
                       <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">{a.site}</span>
                     </td>
-                    <td className="px-4 py-3 text-gray-500 dark:text-gray-400">{a.word_count?.toLocaleString() ?? '—'}</td>
-                    <td className="px-4 py-3 text-right">
+                    <td data-label="Words" className="px-4 py-3 text-gray-500 dark:text-gray-400">{a.word_count?.toLocaleString() ?? '—'}</td>
+                    <td data-label="Actions" className="px-4 py-3 text-right">
                       {showRejectInput === a.id ? (
                         <div className="flex items-center justify-end gap-2">
                           <input
@@ -332,10 +371,11 @@ export default function ArticlesTab() {
           </div>
           <div className="divide-y dark:divide-gray-700">
             {approved.items.map((a) => (
-              <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 p-4">
+              <div key={a.id} tabIndex={0} onKeyDown={(e) => onApprovedKey(e, a.id)} className="flex flex-wrap items-center justify-between gap-2 p-4 outline-none focus-visible:bg-gray-50 dark:focus-visible:bg-gray-700/30">
                 <div className="min-w-0">
                   <p className="truncate font-medium text-gray-900 dark:text-white">{a.title}</p>
                   <p className="text-xs text-gray-400">
+                    <span className="mr-2 text-[10px] uppercase tracking-wide opacity-70">[p]ublish · [s]chedule</span>
                     {a.scheduled_at ? (
                       <span className="flex items-center gap-1"><Clock size={11} /> scheduled {new Date(a.scheduled_at).toLocaleString()}</span>
                     ) : (
@@ -351,6 +391,7 @@ export default function ArticlesTab() {
                         value={scheduleAt}
                         onChange={(e) => setScheduleAt(e.target.value)}
                         data-testid={`schedule-input-${a.id}`}
+                        autoFocus
                         className="rounded-lg border px-2 py-1 text-xs dark:border-gray-600 dark:bg-gray-700 dark:text-white"
                       />
                       <button
@@ -405,7 +446,7 @@ export default function ArticlesTab() {
           <div className="p-8 text-center text-sm text-gray-400">No published articles yet.</div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="ap-table w-full text-sm">
               <thead className="bg-gray-50 dark:bg-gray-700/50">
                 <tr>
                   <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Title</th>
@@ -416,11 +457,11 @@ export default function ArticlesTab() {
               <tbody className="divide-y dark:divide-gray-700">
                 {published.items.map((a) => (
                   <tr key={a.id}>
-                    <td className="max-w-xs px-4 py-3 font-medium text-gray-900 dark:text-white"><p className="truncate">{a.title}</p></td>
-                    <td className="px-4 py-3">
+                    <td data-label="Title" className="max-w-xs px-4 py-3 font-medium text-gray-900 dark:text-white"><p className="truncate">{a.title}</p></td>
+                    <td data-label="Site" className="px-4 py-3">
                       <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700 dark:bg-green-900/30 dark:text-green-300">{a.site}</span>
                     </td>
-                    <td className="px-4 py-3 text-xs text-gray-400">
+                    <td data-label="Published" className="px-4 py-3 text-xs text-gray-400">
                       <div className="flex items-center gap-1"><Clock size={11} />{a.published_at ? new Date(a.published_at).toLocaleDateString() : '—'}</div>
                     </td>
                   </tr>

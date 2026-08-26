@@ -113,6 +113,7 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
                 status="draft",
                 content_hash=compute_content_hash(article_data["content"]),
                 generation_model="auto",
+                generation_tokens=article_data.get("generation_tokens"),
             )
             db.add(article)
             await db.flush()

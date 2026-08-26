@@ -1,1 +1,69 @@
 @import 'tailwindcss';
+
+/* Class-based dark mode: `.dark` on <html> activates all dark: variants
+   (Tailwind v4 defaults dark: to prefers-color-scheme — override here). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Base surface variables (refit for contrast in both themes). */
+:root {
+  --ap-bg: #f8fafc;
+  --ap-fg: #0f172a;
+}
+.dark {
+  --ap-bg: #0b1120;
+  --ap-fg: #e2e8f0;
+}
+body {
+  background: var(--ap-bg);
+  color: var(--ap-fg);
+}
+
+/* ≤720px: scrollable tab bar, stacked stat cards, tables → stacked cards. */
+@media (max-width: 720px) {
+  .ap-tabbar {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .ap-tabbar button {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .ap-stats {
+    grid-template-columns: 1fr !important;
+  }
+  /* tables become stacked cards using existing markup + data-label attrs */
+  .ap-table,
+  .ap-table tbody {
+    display: block;
+  }
+  .ap-table thead {
+    display: none;
+  }
+  .ap-table tr {
+    display: block;
+    padding: 0.75rem 1rem;
+    border-bottom: 1px solid #e5e7eb;
+  }
+  .dark .ap-table tr {
+    border-bottom-color: #374151;
+  }
+  .ap-table td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 1rem;
+    max-width: none !important;
+    padding: 0.25rem 0 !important;
+  }
+  .ap-table td::before {
+    content: attr(data-label);
+    flex-shrink: 0;
+    font-size: 0.7rem;
+    font-weight: 500;
+    color: #6b7280;
+  }
+  .dark .ap-table td::before {
+    color: #9ca3af;
+  }
+}

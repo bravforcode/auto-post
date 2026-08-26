@@ -5,6 +5,7 @@ import { CheckCircle, Send } from 'lucide-react'
 import { apiFetch } from '../api'
 import { useAuth } from '../auth'
 import { can } from '../roles'
+import { useToast } from '../toast'
 
 interface SocialPost {
   id: string
@@ -34,6 +35,7 @@ export default function SocialTab() {
   const [body, setBody] = useState('')
   const [channel, setChannel] = useState<'facebook' | 'tiktok'>('facebook')
   const [error, setError] = useState<string | null>(null)
+  const toast = useToast()
 
   const { data, isLoading } = useQuery<SocialList>({
     queryKey: ['social_posts'],
@@ -52,20 +54,36 @@ export default function SocialTab() {
     onSuccess: () => {
       setBody('')
       invalidate()
+      toast('success', 'Social post created')
     },
-    onError: (e: Error) => setError(e.message),
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
   const approveMutation = useMutation({
     mutationFn: (id: string) =>
       apiFetch(`/api/v1/social/posts/${id}/approve`, { method: 'PATCH' }),
-    onSuccess: invalidate,
-    onError: (e: Error) => setError(e.message),
+    onSuccess: () => {
+      invalidate()
+      toast('success', 'Social post approved')
+    },
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
   const publishMutation = useMutation({
     mutationFn: (id: string) =>
       apiFetch(`/api/v1/social/posts/${id}/publish`, { method: 'POST' }),
-    onSuccess: invalidate,
-    onError: (e: Error) => setError(e.message),
+    onSuccess: () => {
+      invalidate()
+      toast('success', 'Social post published')
+    },
+    onError: (e: Error) => {
+      setError(e.message)
+      toast('error', e.message)
+    },
   })
 
   return (
