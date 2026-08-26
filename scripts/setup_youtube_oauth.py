@@ -31,7 +31,7 @@ from _yt_common import (
 )
 
 REDIRECT = "http://localhost:8765"
-SCOPE = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/userinfo.email"
+SCOPE = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/userinfo.email"
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 
