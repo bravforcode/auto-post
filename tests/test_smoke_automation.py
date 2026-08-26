@@ -46,12 +46,15 @@ def test_meta_poster_ads_no_creds_is_graceful(monkeypatch):
     assert result["ok"] is False and "not set" in result["reason"]
 
 
-def test_clip_batch_post_empty_dir(capsys):
-    """Dry-run on empty/missing clips dir must exit clean, not crash."""
+def test_clip_batch_post_empty_dir(capsys, monkeypatch, tmp_path):
+    """Dry-run on empty/missing clips dir must exit clean, not crash.
+    Isolated from repo state: points CLIPS_DIR at a tmp dir (repo clips/
+    legitimately contains runtime mp4s)."""
     import asyncio
 
-    from automation.clip_poster import batch_post
+    import automation.clip_poster as cp
 
-    rc = asyncio.run(batch_post(dry_run=True))
+    monkeypatch.setattr(cp, "CLIPS_DIR", tmp_path)
+    rc = asyncio.run(cp.batch_post(dry_run=True))
     assert rc == 0
     assert "nothing to do" in capsys.readouterr().out

@@ -16,3 +16,5 @@ dist/
 AGENTS.md.bak
 clips/samples/
 .env
+clips/*.mp4
+tools/
