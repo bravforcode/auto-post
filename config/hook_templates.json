@@ -1,0 +1,152 @@
+[
+  {
+    "id": "cold_open_payoff",
+    "name": "Cold-Open Payoff",
+    "formula_th": "[ผลลัพธ์/ฉากเด็ดที่สุด] ตั้งแต่เฟรมแรก — แล้วค่อยเล่าว่ามาถึงตรงนี้ได้ยังไง",
+    "formula_en": "[Most striking result/moment] in frame 1 — then show how we got here.",
+    "niches": ["gaming", "food", "diy", "sports", "trailer", "reaction"],
+    "keywords": ["payoff", "result", "reveal first", "no intro", "ตัวอย่าง", "ผลลัพธ์", "trailer"],
+    "evidence_url": "https://opus.pro/blog/youtube-shorts-hook-formulas",
+    "evidence_anchor": "TH top 2026-08-26: Marvel Entertainment 'Avengers Endgame: Encore | Official Trailer' @ 355,402 VPH / 8.85x outlier — trailer = payoff-first format by construction.",
+    "example_titles": [
+      "Avengers Endgame Encore ฉากเด็ดตั้งแต่วินาทีแรก — เบื้องหลังการ์ตูนที่คนรอ",
+      "I baked the cake FIRST — now here's how (no intro)",
+      "ผลลัพธ์จบก่อน แล้วค่อยเล่าว่าทำยังไง"
+    ]
+  },
+  {
+    "id": "question_stakes",
+    "name": "Question Stakes",
+    "formula_th": "จะเกิดอะไรขึ้นถ้า[ทำสิ่งที่เสี่ยง]? — [ผลที่น่ากลัว/น่าตื่นเต้น] (ห้ามพลาด)",
+    "formula_en": "What happens if [high-stakes action]? [Teased consequence].",
+    "niches": ["gaming", "tech", "education", "movie-analysis", "science"],
+    "keywords": ["what happens", "จะเกิดอะไรขึ้น", "ถ้า", "จะกลับ", "เจาะลึก", "question", "open loop"],
+    "evidence_url": "https://clipnovia.io/blog/viral-hook-formulas-for-short-form-video",
+    "evidence_anchor": "TH top 2026-08-26: Darkset 'Avengers Doomsday เจาะลึกตัวอย่าง...โทบี้จะกลับ' @ 3,057 VPH / 1.1x outlier — open question ('will Tobey return?') drives the deep-dive.",
+    "example_titles": [
+      "โทบี้จะกลับมาใน Doomsday จริงไหม? เจาะลึกทุกฉาก",
+      "What happens if you delete System32 on purpose?",
+      "จะเกิดอะไรขึ้นถ้าห้ามเลี้ยงปลา 30 วัน?"
+    ]
+  },
+  {
+    "id": "pov_label",
+    "name": "POV Label",
+    "formula_th": "POV: คุณคือ[ตัวตนเฉพาะเจาะจง] ที่กำลังเจอ[สถานการณ์เฉพาะเจาะจง]",
+    "formula_en": "POV: you are [specific identity] facing [specific situation].",
+    "niches": ["roleplay", "gaming", "comedy", "relatable", "storytime"],
+    "keywords": ["pov", "roleplay", "rp", "บทบาท", "สมมุติ", "แกล้ง", "กลายเป็น"],
+    "evidence_url": "https://www.go-viral.app/blog/best-hooks-for-short-form-video/",
+    "evidence_anchor": "TH top 2026-08-26: TOR Torpedo 'ต่อตอปิโดกลายเป็นคนไร้บ้าน 🏡 Brookhaven RP' @ 4,866 VPH — roleplay label puts viewer inside the scenario.",
+    "example_titles": [
+      "POV: คุณคือคนไร้บ้านใน Brookhaven 🏡 RP",
+      "POV: you just spent 3 hours editing a video that got 47 views",
+      "POV: เพื่อนแอบใช้บัคโกงในเกมที่คุณเล่นอยู่"
+    ]
+  },
+  {
+    "id": "process_closeup",
+    "name": "Process Close-Up",
+    "formula_th": "ไม่มีพูดแนะนำ — เฟรมแรกคือมือ/ภาพระยะใกล้กำลัง[กระบวนการ] + ข้อความ [ชิ้นงาน] จนเสร็จ",
+    "formula_en": "No intro. Frame 1 = close-up of hands doing [satisfying process]; text overlay names the end goal.",
+    "niches": ["diy", "food", "craft", "art", "build", "minecraft", "asmr"],
+    "keywords": ["process", "close-up", "hands", "how it's made", "สร้าง", "ปลูก", "ปั้น", "base", "build", "minecraft"],
+    "evidence_url": "https://www.automateed.com/content-hooks-for-short-form-videos",
+    "evidence_anchor": "TH top 2026-08-26: Athos 'MINI BASE de NOOB vs PRO no MINECRAFT' @ 18,379 VPH — build-process visual from frame 1, sound-off friendly.",
+    "example_titles": [
+      "NOOB vs PRO สร้าง MINI BASE ใน Minecraft (ไม่พูด ดูอย่างเดียว)",
+      "Making a knife from an old wrench — no talking, just hands",
+      "ดูมือทำ latte art จนเสร็จใน 30 วินาที"
+    ]
+  },
+  {
+    "id": "contradiction_claim",
+    "name": "Contradiction / Bold Claim",
+    "formula_th": "ทุกอย่างที่คุณคิดว่าถูกเรื่อง[หัวข้อ] — ผิดทั้งหมด พิสูจน์ใน [N] วินาที",
+    "formula_en": "Everything you know about [topic] is wrong — proof in [N] seconds.",
+    "niches": ["education", "tech", "finance", "health", "commentary", "prank"],
+    "keywords": ["wrong", "ผิด", "ไม่จริง", "แกล้ง", "บัค", "โกง", "actually", "แท้จริง", "prank"],
+    "evidence_url": "https://shorta.ai/blog/2026-01-04-youtube-shorts-hook-patterns",
+    "evidence_anchor": "TH top 2026-08-26: NJChicky 'แกล้งเพื่อนด้วยบัค! ใช้บัคโกงซ่อนแอบในเกมคีย์บอร์ด!' @ 5,261 VPH — innocent-looking object contradicts hidden reality.",
+    "example_titles": [
+      "คีย์บอร์ดธรรมดา แต่ซ่อนบัคโกงไว้ข้างใน — ผิดที่คิดไว้",
+      "Everything you know about morning routines is wrong",
+      "ความเชื่อเรื่อง AI แย่งงานคนไทย — ผิดทั้งหมด พิสูจน์ใน 30 วิ"
+    ]
+  },
+  {
+    "id": "countdown_list",
+    "name": "Countdown / List",
+    "formula_th": "[จำนวน][สิ่ง]ที่ทำให้[ผลลัพธ์] — ข้อ [X] คือตัวที่ไม่มีใครบอกคุณ (บอกเลข+ผลลัพธ์ในเฟรมแรก)",
+    "formula_en": "[Number] [things] that [outcome] — #1 will surprise you. State number + payoff in frame 1.",
+    "niches": ["education", "productivity", "finance", "tips", "travel", "review"],
+    "keywords": ["3 ways", "5 tips", "list", "countdown", "ข้อ", "วิธี", "เทคนิค", "top", "3 อันดับ"],
+    "evidence_url": "https://vidiq.com/blog/post/viral-video-hooks-youtube-shorts/",
+    "evidence_anchor": "Consensus template (community): vidIQ 'Three Things I Do Before' case (Erika Kullberg); no direct TH trending row today — nearest proxy Honkai: Star Rail character trailer @ 14,156 VPH / 9.6% like ratio (structured reveal).",
+    "example_titles": [
+      "3 เทคนิคก่อนโพสต์ Shorts ที่เพิ่มยอดดู — ข้อ 2 ไม่มีใครบอก",
+      "Three things I do before every flight",
+      "5 วิธีเซฟค่าใช้จ่าย SME — อันดับ 1 ใช้ฟรี"
+    ]
+  },
+  {
+    "id": "before_after",
+    "name": "Before-After Transformation",
+    "formula_th": "[เวลา]ก่อน: [สภาพเดิม+ตัวเลข] → วันนี้: [สภาพใหม่+ตัวเลข] — นี่คือสิ่งที่เปลี่ยน",
+    "formula_en": "[Time] ago: [before state + number]. Today: [after state + number]. Here's exactly what changed.",
+    "niches": ["fitness", "makeover", "gaming", "business", "glow-up", "renovation"],
+    "keywords": ["before after", "ก่อน หลัง", "remastered", "กลายเป็น", "เปลี่ยน", "transformation", "30 days", "remake"],
+    "evidence_url": "https://www.vidfarmer.com/blog/short-form-video-hook-formulas",
+    "evidence_anchor": "TH top 2026-08-26: The Witcher 3 'Remastered | Official Announcement' @ 113,281 VPH / 2.82x outlier — before/after graphics comparison is the entire hook.",
+    "example_titles": [
+      "Witcher 3 ปี 2015 vs Remastered 2026 — กราฟิกเปลี่ยนไปแค่ไหน",
+      "90 days ago: 200 followers. Today: 87,000. Here's what changed.",
+      "บ้านก่อน-หลังรีโนเวท 30 วัน (งบจริง)"
+    ]
+  },
+  {
+    "id": "challenge_rule",
+    "name": "Challenge Rule / Wager",
+    "formula_th": "ถ้า[เงื่อนไข] ผมจะ[คำมั่นที่ยาก] — ดูให้ว่าทำได้ไหม",
+    "formula_en": "If [condition], I will [hard commitment]. Watch me make it or fail.",
+    "niches": ["gaming", "fitness", "challenge", "sports", "entertainment"],
+    "keywords": ["challenge", "ท้า", "ถ้า", "1000", "รอบ", "bet", "24 hours", "attempt", "วิ่ง"],
+    "evidence_url": "https://retensis.com/blog/best-hook-formulas-short-form",
+    "evidence_anchor": "TH top 2026-08-26: กิต งายย 'ให้ผมวิ่ง 1000 รอบผมก็จะทำ 800m ให้ได้ : CookieRun Classic' @ 5,212 VPH — literal challenge-rule stated as title.",
+    "example_titles": [
+      "ให้ผมวิ่ง 1000 รอบ ผมก็จะวิ่ง 800m ให้ได้",
+      "If this comment gets 10K likes, I'll attempt a no-damage run",
+      "ถ้ายิงไม่โดนเป้า 20 ครั้งติด ผมจะยกเลิกคลิปนี้"
+    ]
+  },
+  {
+    "id": "secret_reveal",
+    "name": "Secret Reveal / Forbidden Knowledge",
+    "formula_th": "เปิด[สิ่งที่ถูกซ่อน]ของ[คน/กลุ่ม] — ข้างในมี[ความลับ]ที่ไม่มีใครเคยเห็น",
+    "formula_en": "Opening [hidden thing] of [person/group] — inside is a secret nobody has seen.",
+    "niches": ["storytime", "drama", "celebrity", "mystery", "unboxing", "investigation"],
+    "keywords": ["secret", "ความลับ", "เปิด", "ลับ", "แฉ", "hidden", "nobody knows", "เทปลับ"],
+    "evidence_url": "https://clipnovia.io/blog/viral-hook-formulas-for-short-form-video",
+    "evidence_anchor": "TH top 2026-08-26: zbing z. 'เปิดเทปลับจาก Liz แฉโรงบาลในบ้านของ Liz' @ 5,031 VPH — 'opening secret tape' is the hook itself.",
+    "example_titles": [
+      "เปิดเทปลับจาก Liz — แฉห้องลับในบ้านที่ไม่เคยเห็น",
+      "Editors don't want you to know this trick",
+      "กล่องที่แฟนคลับส่งมาห้ามเปิด — ผมเปิดแล้ว"
+    ]
+  },
+  {
+    "id": "series_cliffhanger",
+    "name": "Series Cliffhanger (#N)",
+    "formula_th": "[ชื่อซีรีส์] #[N]: [ปมค้างจากตอนก่อน] — ตอนนี้[สิ่งที่ยิ่งใหญ่กว่าเดิม]",
+    "formula_en": "[Series name] #N: [cliffhanger from last episode] — this time [escalation].",
+    "niches": ["series", "storytime", "gaming", "drama", "episodic"],
+    "keywords": ["#3", "#2", "ตอน", "series", "ซีรีส์", "ต่อ", "part", "ep", "ประมูล"],
+    "evidence_url": "https://monitoryt.com/blog/youtube-video-hooks",
+    "evidence_anchor": "TH top 2026-08-26: PRIMKUNG 'เร่เข้ามา ลุงเหม็นเปิดประมูลม้า #3 Horse Dealer' @ 4,132 VPH — numbered series continuation; matches CONTENT_PLAYBOOK.md series-retention note.",
+    "example_titles": [
+      "เร่เข้ามา ลุงเหม็นเปิดประมูลม้า #3",
+      "Brookhaven RP ตอนที่ 7 — บ้านที่หายไปตอนจบก่อน",
+      "Story of my scammer landlord — Part 4 (the plot twist)"
+    ]
+  }
+]
