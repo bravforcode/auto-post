@@ -7,12 +7,12 @@ export function getToken(): string | null {
 export async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getToken()
   const res = await fetch(url, {
+    ...init, // spread caller init FIRST so our computed headers can't be clobbered by it
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...init?.headers,
     },
-    ...init,
   })
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: res.statusText }))

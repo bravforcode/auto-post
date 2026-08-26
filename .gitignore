@@ -18,3 +18,5 @@ clips/samples/
 .env
 clips/*.mp4
 tools/
+scripts/*.pid
+scripts/e2e_*.txt

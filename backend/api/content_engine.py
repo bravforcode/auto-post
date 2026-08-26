@@ -257,6 +257,11 @@ async def reject_article(
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     from_status = row.status
+    if from_status not in ("draft", "review", "approved"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Only draft/review/approved articles can be rejected (current: '{from_status}')",
+        )
     row.status = "archived"
     row.reviewed_by = current_user.email  # Fixed: was hardcoded "system"
     row.review_notes = f"Rejected: {payload.review_notes}"
@@ -540,8 +545,18 @@ async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: 
             raise HTTPException(status_code=404, detail="Keyword not found")
         kw.status = "pending"  # Fix: was "draft" — let the task own the status transition
         await db.commit()
-        generate_article_task.delay(keyword_id=str(req.keyword_id))
-        return {"status": "queued", "keyword_id": str(req.keyword_id)}
+        try:
+            generate_article_task.delay(keyword_id=str(req.keyword_id))
+            dispatched = True
+        except Exception as exc:  # broker down — don't strand the keyword as pending
+            kw.status = "failed"
+            await db.commit()
+            await _audit(db, entity_type="keyword", entity_id=str(req.keyword_id), action="generate_dispatch",
+                         from_status="pending", to_status="failed", actor_email=current_user.email,
+                         review_notes=f"dispatch_failed={exc}")
+            await db.commit()
+            return {"status": "queued_stored", "dispatched": False, "keyword_id": str(req.keyword_id)}
+        return {"status": "queued", "dispatched": True, "keyword_id": str(req.keyword_id)}
 
     # Create ad-hoc keyword if no ID provided
     kw = ContentKeyword(
@@ -553,8 +568,18 @@ async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: 
     db.add(kw)
     await db.commit()
     await db.refresh(kw)
-    generate_article_task.delay(keyword_id=str(kw.id))
-    return {"status": "queued", "keyword_id": str(kw.id)}
+    try:
+        generate_article_task.delay(keyword_id=str(kw.id))
+        dispatched = True
+    except Exception as exc:
+        kw.status = "failed"
+        await db.commit()
+        await _audit(db, entity_type="keyword", entity_id=str(kw.id), action="generate_dispatch",
+                     from_status="pending", to_status="failed", actor_email=current_user.email,
+                     review_notes=f"dispatch_failed={exc}")
+        await db.commit()
+        return {"status": "queued_stored", "dispatched": False, "keyword_id": str(kw.id)}
+    return {"status": "queued", "dispatched": True, "keyword_id": str(kw.id)}
 
 
 @router.post("/publish", status_code=202)
@@ -568,5 +593,13 @@ async def trigger_publish(db: DbSession, req: PublishRequest, current_user: Appr
     if article.status not in ("approved", "published"):
         raise HTTPException(status_code=409, detail="Article must be approved or already published")
 
-    publish_article_task.delay(article_id=str(req.article_id))
-    return {"status": "queued", "article_id": str(req.article_id)}
+    try:
+        publish_article_task.delay(article_id=str(req.article_id))
+        dispatched = True
+    except Exception as exc:
+        await _audit(db, entity_type="article", entity_id=str(req.article_id), action="publish_dispatch",
+                     from_status=article.status, to_status=None, actor_email=current_user.email,
+                     review_notes=f"dispatch_failed={exc}")
+        await db.commit()
+        return {"status": "queued_stored", "dispatched": False, "article_id": str(req.article_id)}
+    return {"status": "queued", "dispatched": True, "article_id": str(req.article_id)}

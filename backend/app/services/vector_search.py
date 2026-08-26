@@ -40,12 +40,12 @@ async def embed_text(text: str) -> list[float] | None:
     if not key:
         _warn_once("nokey", "vector_search: no OPENAI_API_KEY — semantic dedup disabled")
         return None
-    r = httpx.post(
-        "https://api.openai.com/v1/embeddings",
-        headers={"Authorization": f"Bearer {key}"},
-        json={"model": EMBEDDING_MODEL, "input": text[:8000], "dimensions": EMBEDDING_DIMS},
-        timeout=30,
-    )
+    async with httpx.AsyncClient(timeout=30) as client:
+        r = await client.post(
+            "https://api.openai.com/v1/embeddings",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": EMBEDDING_MODEL, "input": text[:8000], "dimensions": EMBEDDING_DIMS},
+        )
     r.raise_for_status()
     return r.json()["data"][0]["embedding"]
 

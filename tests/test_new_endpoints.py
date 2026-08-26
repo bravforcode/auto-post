@@ -407,3 +407,67 @@ async def test_find_duplicate_id_sqlite_guard_returns_none():
 
     result = await find_duplicate_id("some keyword", "site_a", [0.1] * 1536)
     assert result is None
+
+
+# ------------------------------------------------- broker-down + reject guard
+async def test_generate_broker_down_reverts_keyword(client, strict, monkeypatch):
+    """/generate with dead broker must NOT strand keyword as pending."""
+    from backend.models.content_engine import ContentKeyword
+
+    def _boom(**kw):
+        raise RuntimeError("broker down")
+
+    monkeypatch.setattr(
+        "backend.tasks.content_engine_tasks.generate_article_task.delay", _boom
+    )
+    r = client.post(
+        "/api/v1/content/generate",
+        json={"keyword": "broker-down-kw", "site": "site_a", "language": "en"},
+        headers=_auth(_token("approver")),
+    )
+    assert r.status_code == 202, r.text
+    assert r.json()["dispatched"] is False
+    async with AsyncSessionLocal() as db:
+        kw = (
+            await db.execute(
+                select(ContentKeyword).where(ContentKeyword.keyword == "broker-down-kw")
+            )
+        ).scalars().first()
+        assert kw is not None and kw.status == "failed"
+
+
+def test_reject_published_article_conflicts(client, strict):
+    """Rejecting an already-published article must 409, not silently archive."""
+    import asyncio
+
+    from backend.models.content_engine import ContentArticle
+
+    async def _seed():
+        async with AsyncSessionLocal() as db:
+            row = ContentArticle(
+                title="rej-guard", slug="rej-guard", body="b",
+                site="site_a", language="en", status="published",
+            )
+            db.add(row)
+            await db.commit()
+            return row.id
+
+    aid = asyncio.run(_seed())
+    try:
+        r = client.patch(
+            f"/api/v1/content/articles/{aid}/reject",
+            json={"review_notes": "should not work"},
+            headers=_auth(_token("approver")),
+        )
+        assert r.status_code == 409
+    finally:
+        async def _cleanup():
+            async with AsyncSessionLocal() as db:
+                row = await db.get(ContentArticle, aid)
+                if row:
+                    await db.delete(row)
+                    await db.commit()
+
+        asyncio.run(_cleanup())
+
+

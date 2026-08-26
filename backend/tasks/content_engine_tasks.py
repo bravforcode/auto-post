@@ -138,11 +138,15 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
                 "word_count": article.word_count,
             }
     finally:
-        # Release the lock only if we still own it (compare-and-delete)
-        if _redis and lock_key:
+        # Release the lock only if we still own it — atomic Lua compare-and-delete
+        # (GET+DEL two-step had a race window when the TTL expired mid-check)
+        if _redis and lock_key and lock_token:
             try:
-                if await _redis.get(lock_key) == lock_token:
-                    await _redis.delete(lock_key)
+                await _redis.eval(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                    "return redis.call('del', KEYS[1]) else return 0 end",
+                    1, lock_key, lock_token,
+                )
             except Exception:
                 pass
 
@@ -313,7 +317,7 @@ async def _publish_social(post_id: str) -> dict[str, Any]:
 
     from sqlalchemy import select
 
-    from backend.models.social import SocialPost
+    from backend.models.social import ApprovalAuditLog, SocialPost
 
     async with AsyncSessionLocal() as session:
         row = await session.get(SocialPost, post_id)
@@ -333,6 +337,12 @@ async def _publish_social(post_id: str) -> dict[str, Any]:
             else:
                 row.status = "failed"
                 row.error_message = json.dumps(result)[:500]
+            session.add(ApprovalAuditLog(
+                entity_type="social_post", entity_id=str(row.id),
+                action="publish", from_status="approved",
+                to_status=row.status, actor_email="celery:publish_social_task",
+                review_notes=(row.error_message or "")[:400] or None,
+            ))
             await session.commit()
             return {"status": row.status, "result": result}
         # tiktok: Content Posting API is VIDEO-only — a text script has nothing
@@ -368,7 +378,8 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
         row = await session.get(ReelQueueItem, reel_id)
         if row is None:
             return {"status": "error", "reason": "reel not found"}
-        if row.status not in ("pending", "ready"):
+        if row.status not in ("pending", "ready", "failed"):
+            # 'failed' allowed: skip-if-done legs make partial failures resumable
             raise ValueError(f"Reel not publishable (current: '{row.status}')")
         try:
             row.status = "uploading"
@@ -392,23 +403,27 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
             ig_result: dict[str, Any] = {}
             fb_result: dict[str, Any] = {}
             tt_result: dict[str, Any] = {}
-            if os.getenv("IG_USER_ID"):
+            # Skip-if-done semantics: a platform whose id is already set was
+            # published on a previous attempt — never double-post on retry.
+            if os.getenv("IG_USER_ID") and not row.ig_media_id:
                 from backend.agents.social.instagram_agent import InstagramAgent
 
                 ig_result = await InstagramAgent().post_reel(public_url, row.caption)
                 row.ig_media_id = ig_result.get("id")
-            if os.getenv("META_PAGE_TOKEN") and os.getenv("META_PAGE_ID"):
+            if os.getenv("META_PAGE_TOKEN") and os.getenv("META_PAGE_ID") and not row.fb_reel_id:
                 import httpx
 
-                r = await httpx.AsyncClient(timeout=120).post(
-                    f"https://graph.facebook.com/v23.0/{os.getenv('META_PAGE_ID')}/video_reels",
-                    params={"description": row.caption},
-                    headers={"Authorization": f"Bearer {os.getenv('META_PAGE_TOKEN')}"},
-                    files={"video": open(clip, "rb")},
-                )
+                async with httpx.AsyncClient(timeout=120) as client:
+                    with open(clip, "rb") as fh:  # context-managed — no FD leak
+                        r = await client.post(
+                            f"https://graph.facebook.com/v23.0/{os.getenv('META_PAGE_ID')}/video_reels",
+                            params={"description": row.caption},
+                            headers={"Authorization": f"Bearer {os.getenv('META_PAGE_TOKEN')}"},
+                            files={"video": fh},
+                        )
                 fb_result = r.json()
                 row.fb_reel_id = fb_result.get("id")
-            if settings.tiktok_access_token:
+            if settings.tiktok_access_token and not row.tiktok_publish_id:
                 from backend.app.integrations.tiktok import TikTokClient
 
                 tt_result = await TikTokClient().publish_from_url(
@@ -416,7 +431,7 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
                 )
                 row.tiktok_publish_id = tt_result.get("publish_id")
             yt_result: dict[str, Any] = {}
-            if settings.youtube_refresh_token:
+            if settings.youtube_refresh_token and not row.youtube_video_id:
                 from backend.app.integrations.youtube import YouTubeClient
 
                 yt = YouTubeClient()
@@ -432,11 +447,25 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
                 row.youtube_video_id = yt_result.get("video_id")
 
             if not ig_result and not fb_result and not tt_result and not yt_result:
-                row.status = "ready"  # no credentials to publish anywhere yet
-                row.error_message = "no IG/FB/TikTok/YouTube credentials set"
+                already_done = any(
+                    (row.ig_media_id, row.fb_reel_id, row.tiktok_publish_id, row.youtube_video_id)
+                )
+                if already_done:
+                    row.status = "published"  # all legs done on earlier attempts
+                    row.published_at = row.published_at or datetime.now(UTC)
+                    row.error_message = None
+                else:
+                    row.status = "ready"  # no credentials to publish anywhere yet
+                    row.error_message = "no IG/FB/TikTok/YouTube credentials set"
             else:
                 row.status = "published"
                 row.published_at = datetime.now(UTC)
+            session.add(ApprovalAuditLog(
+                entity_type="reel", entity_id=str(row.id),
+                action="publish", from_status="ready",
+                to_status=row.status, actor_email="celery:publish_reel_task",
+                review_notes=(row.error_message or "")[:400] or None,
+            ))
             await session.commit()
             return {
                 "status": row.status,

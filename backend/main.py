@@ -81,8 +81,11 @@ async def lifespan(app: FastAPI):
             for table, column, ddl in _MISSING_COLUMNS:
                 existing = {c["name"] for c in insp.get_columns(table)}
                 if column not in existing:
-                    sync_conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
-                    logger.info("startup: added %s.%s", table, column)
+                    try:
+                        sync_conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
+                        logger.info("startup: added %s.%s", table, column)
+                    except Exception as exc:  # DDL strings are sqlite-flavoured; never block boot
+                        logger.warning("startup: could not add %s.%s (%s): %s", table, column, ddl, exc)
         await conn.run_sync(_add_missing)
     logger.info("startup: ensured %d tables", len(_STARTUP_TABLES))
     yield
@@ -94,9 +97,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_raw_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "*").split(","),  # dev wildcard; set CORS_ORIGINS when deploying
+    allow_origins=_raw_origins or ["*"],  # empty env var must not nuke CORS silently
     allow_credentials=False,  # Bearer-token auth — cookies not used, credentials+wildcard is a footgun
     allow_methods=["*"],
     allow_headers=["*"],
