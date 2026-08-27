@@ -10,7 +10,7 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.database import get_db
-from backend.app.auth import Principal, get_current_user_from_token, require_role
+from backend.app.auth import Principal, get_current_user_from_token, get_optional_user, require_role
 from backend.app.rate_limit import LIMIT_WRITE_HEAVY, LIMIT_WRITE_LIGHT, apply_limits
 from backend.models.content_engine import (
     AffiliateClick,
@@ -186,6 +186,9 @@ async def list_articles(
 @router.post("/articles", response_model=ContentArticleOut, status_code=201)
 async def create_article(request: Request, db: DbSession, payload: ContentArticleCreate, user: EditorUser) -> ContentArticleOut:
     row = ContentArticle(**payload.model_dump())
+    # Stamp tenant_id from the JWT so multi-tenant mode isolates data.
+    from backend.app.tenant import scope_insert
+    scope_insert(user, row)
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -411,53 +414,86 @@ async def list_revenue_snapshots(
 # Fix: merged duplicate @router.get("/stats") — FastAPI silently dropped the 2nd
 # =============================================================================
 @router.get("/stats")
-async def get_stats(db: DbSession) -> dict:
+async def get_stats(
+    db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
+) -> dict:
     """Unified stats endpoint.
+
+    Tenant scoping only kicks in when the caller is authenticated AND
+    ENABLE_TENANT_SCOPING is set. Anonymous callers in open-dev mode
+    see the unfiltered aggregate (this is what the dashboard showed
+    pre-multi-tenancy; the regression is intentional).
 
     NOTE: queries run SEQUENTIALLY on purpose — SQLAlchemy AsyncSession forbids
     concurrent operations; the previous asyncio.gather over 9 db.scalar() calls
     risks InvalidRequestError ("session is provisioning a new connection").
     """
+    from backend.app.tenant import scoped_query
+
     now = datetime.now(UTC)
     thirty_days_ago = now - timedelta(days=30)
     today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
-    total_keywords = await db.scalar(select(func.count(ContentKeyword.id)))
+    # All-stat helper: build + scope in one place. Anonymous callers get
+    # the unfiltered query (no scope filter applied).
+    def _scoped(stmt):
+        if current_user is None:
+            return stmt
+        return scoped_query(db, current_user, stmt)
+
+    total_keywords = await db.scalar(_scoped(select(func.count(ContentKeyword.id))))
     pending_keywords = await db.scalar(
-        select(func.count(ContentKeyword.id)).where(ContentKeyword.status == "pending")
+        _scoped(select(func.count(ContentKeyword.id)).where(ContentKeyword.status == "pending"))
     )
     pending_review = await db.scalar(
-        select(func.count(ContentArticle.id)).where(
-            ContentArticle.status.in_(("draft", "review"))
+        _scoped(
+            select(func.count(ContentArticle.id)).where(
+                ContentArticle.status.in_(("draft", "review"))
+            )
         )
     )
     approved_articles = await db.scalar(
-        select(func.count(ContentArticle.id)).where(ContentArticle.status == "approved")
+        _scoped(
+            select(func.count(ContentArticle.id)).where(ContentArticle.status == "approved")
+        )
     )
     published_articles = await db.scalar(
-        select(func.count(ContentArticle.id)).where(ContentArticle.status == "published")
+        _scoped(
+            select(func.count(ContentArticle.id)).where(ContentArticle.status == "published")
+        )
     )
     articles_today = await db.scalar(
-        select(func.count(ContentArticle.id)).where(ContentArticle.created_at >= today_start)
+        _scoped(
+            select(func.count(ContentArticle.id)).where(ContentArticle.created_at >= today_start)
+        )
     )
     active_programs = await db.scalar(
-        select(func.count(AffiliateProgram.id)).where(AffiliateProgram.status == "active")
+        _scoped(
+            select(func.count(AffiliateProgram.id)).where(AffiliateProgram.status == "active")
+        )
     )
     clicks_30d = await db.scalar(
-        select(func.count(AffiliateClick.id)).where(AffiliateClick.clicked_at >= thirty_days_ago)
+        _scoped(
+            select(func.count(AffiliateClick.id)).where(AffiliateClick.clicked_at >= thirty_days_ago)
+        )
     )
     # Revenue: sum of revenue_snapshots.total_revenue in last 30d, plus
     # affiliate revenue from ContentArticle (avoids 0 when only article
     # revenue is tracked but no revenue_snapshots are inserted yet).
     revenue_snap = await db.scalar(
-        select(func.coalesce(func.sum(RevenueSnapshot.total_revenue), 0)).where(
-            RevenueSnapshot.date >= thirty_days_ago
+        _scoped(
+            select(func.coalesce(func.sum(RevenueSnapshot.total_revenue), 0)).where(
+                RevenueSnapshot.date >= thirty_days_ago
+            )
         )
     )
     revenue_articles = await db.scalar(
-        select(func.coalesce(func.sum(ContentArticle.affiliate_revenue), 0)).where(
-            ContentArticle.published_at != None,  # noqa: E711
-            ContentArticle.published_at >= thirty_days_ago,
+        _scoped(
+            select(func.coalesce(func.sum(ContentArticle.affiliate_revenue), 0)).where(
+                ContentArticle.published_at != None,  # noqa: E711
+                ContentArticle.published_at >= thirty_days_ago,
+            )
         )
     )
     # traffic_30d: 30d views summed from ContentArticle.views_30d. We don't
@@ -465,7 +501,7 @@ async def get_stats(db: DbSession) -> dict:
     # until PostHog/GA is wired in. Returning 0 was misleading; returning
     # the real summed number is honest.
     traffic_30d = await db.scalar(
-        select(func.coalesce(func.sum(ContentArticle.views_30d), 0))
+        _scoped(select(func.coalesce(func.sum(ContentArticle.views_30d), 0)))
     )
 
     return {

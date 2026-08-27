@@ -28,6 +28,7 @@ class SocialPost(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     site: Mapped[str] = mapped_column(String(20), default="site_a")
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     channel: Mapped[str] = mapped_column(String(20))
     body: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
@@ -49,6 +50,7 @@ class ReelQueueItem(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     clip_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     caption: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
@@ -66,6 +68,7 @@ class ApprovalAuditLog(Base):
     __tablename__ = "approval_audit_log"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     entity_type: Mapped[str] = mapped_column(String(30))   # article|social_post|reel
     entity_id: Mapped[str] = mapped_column(String(36), index=True)
     action: Mapped[str] = mapped_column(String(30))        # approve|reject|publish|schedule

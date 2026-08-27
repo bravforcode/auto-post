@@ -25,6 +25,7 @@ class EmbeddingCache(Base):
     __tablename__ = "embedding_cache"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     text_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     model: Mapped[str | None] = mapped_column(String(64))
     dims: Mapped[int | None] = mapped_column(Integer)

@@ -74,6 +74,7 @@ class ContentKeyword(Base):
     id: Mapped[UUIDType] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     keyword: Mapped[str] = mapped_column(String(500), nullable=False)
     keyword_th: Mapped[str | None] = mapped_column(String(500))
     site: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
@@ -118,6 +119,7 @@ class ContentArticle(Base):
     id: Mapped[UUIDType] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     site: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
     slug: Mapped[str] = mapped_column(String(500), nullable=False)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -202,6 +204,7 @@ class AffiliateProgram(Base):
     id: Mapped[UUIDType] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     slug: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     network: Mapped[str | None] = mapped_column(String(100))
@@ -246,6 +249,7 @@ class AffiliateClick(Base):
     id: Mapped[UUIDType] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     program_id: Mapped[UUIDType | None] = mapped_column(
         String(36), ForeignKey("affiliate_programs.id", ondelete="SET NULL")
     )
@@ -276,6 +280,7 @@ class RevenueSnapshot(Base):
     id: Mapped[UUIDType] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid.uuid4())
     )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
     date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, unique=True)
 
     # Revenue by stream

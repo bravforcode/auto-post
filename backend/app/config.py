@@ -41,6 +41,13 @@ class Settings(BaseSettings):
     # guidance for non-financial approvals. Increase for compliance.
     audit_retention_days: int = 90
 
+    # --- Multi-tenancy ---
+    # When False (default), tenant_id is nullable everywhere and queries
+    # don't scope — backwards-compatible with single-tenant deployments.
+    # When True, every business row carries a non-null tenant_id and
+    # queries filter on the JWT's tenant_id claim.
+    enable_tenant_scoping: bool = False
+
     # --- Meta (unified naming — automation/ + agents both use these) ---
     meta_page_token: str = ""
     meta_page_id: str = ""

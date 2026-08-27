@@ -43,13 +43,25 @@ def _warn_open_mode() -> None:
         )
 
 
-def create_access_token(email: str, role: str, expires_minutes: int | None = None) -> str:
+def create_access_token(
+    email: str,
+    role: str,
+    expires_minutes: int | None = None,
+    tenant_id: str | None = None,
+) -> str:
     if role not in ALL_ROLES:
         raise ValueError(f"unknown role: {role}")
     expire = datetime.now(UTC) + timedelta(
         minutes=expires_minutes or settings.access_token_expire_minutes
     )
-    payload = {"sub": email, "role": role, "jti": uuid.uuid4().hex, "exp": expire}
+    payload = {
+        "sub": email,
+        "role": role,
+        "jti": uuid.uuid4().hex,
+        "exp": expire,
+    }
+    if tenant_id:
+        payload["tenant_id"] = tenant_id
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -67,9 +79,13 @@ class Principal:
     """Minimal authenticated user (contract: only `.email` is read by the API;
     role drives RBAC)."""
 
-    def __init__(self, email: str, role: str) -> None:
+    def __init__(self, email: str, role: str, tenant_id: str | None = None) -> None:
         self.email = email
         self.role = role
+        # tenant_id is None for the implicit "default" tenant in
+        # single-tenant deployments. Multi-tenant mode mints tokens
+        # with a non-null claim; queries scope on this field.
+        self.tenant_id = tenant_id
 
     def has(self, permission: str) -> bool:
         return permission in ROLE_PERMISSIONS.get(self.role, set())
@@ -96,7 +112,28 @@ async def get_current_user_from_token(
     role = claims.get("role", ROLE_VIEWER)
     if role not in ALL_ROLES:
         raise HTTPException(status_code=403, detail=f"invalid role in token: {role}")
-    return Principal(email=claims.get("sub", ""), role=role)
+    return Principal(
+        email=claims.get("sub", ""),
+        role=role,
+        tenant_id=claims.get("tenant_id"),
+    )
+
+
+async def get_optional_user(
+    authorization: str | None = Header(default=None),
+) -> Principal | None:
+    """Like get_current_user_from_token but returns None on missing/bad
+    token instead of raising. Use for endpoints that work both with and
+    without auth (e.g. the /stats dashboard in single-tenant dev mode).
+    """
+    if not authorization:
+        return None
+    if not authorization.lower().startswith("bearer "):
+        return None
+    try:
+        return get_current_user_from_token(authorization)
+    except HTTPException:
+        return None
 
 
 def require_role(*roles: str):
