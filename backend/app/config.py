@@ -65,6 +65,17 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 12
 
+    # --- Security: CORS + CSRF ---
+    # Comma-separated origin list. Empty = "*" (dev only). Production MUST
+    # set this to the front-end's exact origin(s) — wildcard + Bearer-token
+    # is a documented CORS footgun (e.g. https://github.com/0xInfection/AWSomeX).
+    cors_origins: str = "*"
+    # CSRF: HMAC of (token + origin) sent as X-CSRF-Token header. Required
+    # only for cookie-based sessions; Bearer-token clients pass Authorization
+    # which already defeats CSRF. We still verify when CSRF is enabled.
+    csrf_enabled: bool = False
+    csrf_secret: str = ""
+
     # --- Infra ---
     database_url: str = ""
     redis_url: str = "redis://localhost:6379/0"

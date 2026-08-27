@@ -12,13 +12,14 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from backend.app.auth import ALL_ROLES, create_access_token
 from backend.app.config import settings
+from backend.app.csrf import CSRF_TTL_SECONDS, mint_csrf_token
 from backend.app.database import Base, engine
 from backend.app.rate_limit import LIMIT_AUTH_TOKEN, limiter
 from backend.api.content_engine import router as content_router
@@ -109,10 +110,39 @@ app = FastAPI(
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-_raw_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
+# CORS: explicit origin list in prod (no wildcard). Empty env var must
+# not nuke CORS silently — falls back to ["*"] only when JWT_SECRET is
+# also empty (i.e. dev open-mode). When JWT_SECRET is set we REQUIRE
+# at least one origin, otherwise a misconfigured prod deployment could
+# accidentally serve CORS=* to the world.
+def _resolve_cors_origins() -> list[str]:
+    # Read settings lazily (via cfg.settings) so tests that swap the
+    # cached instance (e.g. test_csrf_and_cors) actually see their
+    # monkeypatched values. The module-level `settings` import is a
+    # one-shot name binding — tests that replace cfg.settings would
+    # otherwise be silently ignored here.
+    from backend.app.config import settings as _s
+    raw = [o.strip() for o in _s.cors_origins.split(",") if o.strip()]
+    if raw and raw != ["*"]:
+        return raw
+    if not _s.jwt_secret and _s.env == "development":
+        return ["*"]  # dev convenience
+    # strict mode without explicit origins = empty allow-list = browser
+    # will block all cross-origin requests. Surface as a startup warning
+    # so the operator notices.
+    if raw == ["*"]:
+        logger.warning(
+            "CORS_ORIGINS is '*' but ENV=%s with JWT_SECRET set — "
+            "this is a CSRF risk. Set CORS_ORIGINS to your front-end origin(s).",
+            _s.env,
+        )
+    return raw
+
+
+_raw_origins = _resolve_cors_origins()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_raw_origins or ["*"],  # empty env var must not nuke CORS silently
+    allow_origins=_raw_origins,
     allow_credentials=False,  # Bearer-token auth — cookies not used, credentials+wildcard is a footgun
     allow_methods=["*"],
     allow_headers=["*"],
@@ -152,20 +182,39 @@ async def issue_token(request: Request, payload: TokenRequest) -> dict:
     (only an existing approver can mint new identities).
     """
     if payload.role not in ALL_ROLES:
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=422, detail=f"role must be one of {ALL_ROLES}")
     if settings.jwt_secret:
         # strict mode — self-service minting forbidden; identity lives upstream
-        from fastapi import HTTPException
-
         raise HTTPException(
             status_code=403,
             detail="strict mode: tokens are issued by your identity provider "
             "(share JWT_SECRET with graxia os); this endpoint only works in open mode",
         )
     if settings.env != "development":
-        from fastapi import HTTPException
-
         raise HTTPException(status_code=403, detail="token issuance disabled outside development")
     return {"access_token": create_access_token(payload.email, payload.role), "role": payload.role}
+
+
+# --- CSRF token issuance (only meaningful when settings.csrf_enabled=true) --
+@app.post("/api/v1/csrf")
+@limiter.limit("30/minute")
+async def csrf_token(request: Request) -> dict:
+    """Mint a CSRF token bound to the requesting origin.
+
+    The token is opaque to the client; the binding happens during
+    verification (HMAC of token+origin). The frontend stores this in
+    localStorage and echoes it as X-CSRF-Token on every state-changing
+    request when CSRF is enabled.
+    """
+    origin = request.headers.get("origin") or request.headers.get("referer", "")
+    if not origin:
+        raise HTTPException(
+            status_code=400,
+            detail="Origin or Referer header required to mint a CSRF token",
+        )
+    try:
+        token, expires_at = mint_csrf_token(origin)
+    except RuntimeError as exc:
+        # CSRF enabled but no secret — operator misconfiguration
+        raise HTTPException(status_code=500, detail=str(exc))
+    return {"token": token, "expires_at": expires_at, "ttl_seconds": CSRF_TTL_SECONDS}

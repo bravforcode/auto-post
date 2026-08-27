@@ -27,7 +27,26 @@ if ($removed -gt 0) {
 
 if (-not (Test-Path "venv")) { python -m venv venv }
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+
+# Skip pip install when venv already has everything requirements.txt declares.
+# First run installs; subsequent boots skip 30-90s of redundant work.
+$reqHash = (Get-FileHash "requirements.txt" -Algorithm SHA256).Hash
+$stampFile = "venv\.requirements.sha256"
+$needInstall = $true
+if (Test-Path $stampFile) {
+    $stampHash = (Get-Content $stampFile -Raw).Trim()
+    if ($stampHash -eq $reqHash) {
+        $needInstall = $false
+    }
+}
+if ($needInstall) {
+    Write-Host "Installing requirements (first run or requirements.txt changed)..." -ForegroundColor Yellow
+    pip install -r requirements.txt | Out-Null
+    $reqHash | Set-Content -NoNewline $stampFile
+} else {
+    Write-Host "venv up to date (skipping pip install)" -ForegroundColor DarkGray
+}
+
 Write-Host "Try: python automation\content_generator.py" -ForegroundColor Green
 Write-Host "     python automation\meta_poster.py --post 'hello'" -ForegroundColor Green
 Write-Host "     python automation\clip_poster.py --live" -ForegroundColor Green
