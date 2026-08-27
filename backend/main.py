@@ -166,6 +166,9 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Auto-record every request: count + duration histograms. Skip /metrics itself
+# (the middleware short-circuits) to avoid recursive self-scrape loops.
+install_middleware(app)
 
 app.include_router(content_router, prefix="/api/v1")
 app.include_router(social_router, prefix="/api/v1")
