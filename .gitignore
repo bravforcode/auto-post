@@ -13,6 +13,9 @@ dist/
 *.log
 .claude-flow/
 .lean-ctx-init
+.ruflo/
+.ruvector/
+.metaharness/
 AGENTS.md.bak
 clips/samples/
 .env
