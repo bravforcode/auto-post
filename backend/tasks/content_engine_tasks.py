@@ -248,20 +248,6 @@ async def _fire_rebuild_webhook(article_id: str, site: str) -> None:
     except Exception as e:
         logger.error("Rebuild webhook failed for %s: %s", site, e)
 
-        logger.info(
-            "Article published: %s (site=%s, lang=%s)",
-            article.title,
-            article.site,
-            article.language,
-        )
-
-        return {
-            "status": "published",
-            "article_id": article_id,
-            "title": article.title,
-            "site": article.site,
-        }
-
 
 async def _seed_keywords(site: str) -> dict[str, Any]:
     """Generate and insert keyword templates for a site."""
