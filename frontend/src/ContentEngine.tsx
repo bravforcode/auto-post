@@ -3,8 +3,9 @@
  * tabs/ArticlesTab.tsx. RBAC per spec §2.1: buttons render only for roles
  * holding the permission — server still enforces (defense in depth). */
 import { useState } from 'react'
-import { FileText, Film, LogOut, ShieldCheck, Video } from 'lucide-react'
+import { FileText, Film, Globe, LogOut, ShieldCheck, Video } from 'lucide-react'
 import { useAuth } from './auth'
+import { useI18n, type Locale } from './i18n'
 import { ThemeToggle } from './theme'
 import type { Role } from './roles'
 import ArticlesTab from './tabs/ArticlesTab'
@@ -12,8 +13,29 @@ import SocialTab from './tabs/SocialTab'
 import ReelsTab from './tabs/ReelsTab'
 
 const ROLES: Role[] = ['viewer', 'editor', 'approver']
+const LOCALES: Locale[] = ['en', 'th']
+
+function LocaleSwitcher() {
+  const { locale, setLocale } = useI18n()
+  return (
+    <select
+      value={locale}
+      onChange={(e) => setLocale(e.target.value as Locale)}
+      data-testid="locale-switcher"
+      aria-label="Language"
+      className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
+    >
+      {LOCALES.map((l) => (
+        <option key={l} value={l}>
+          {l.toUpperCase()}
+        </option>
+      ))}
+    </select>
+  )
+}
 
 function AuthBar() {
+  const { t } = useI18n()
   const { token, role, signInDev, signInPaste, signOut } = useAuth()
   const [email, setEmail] = useState('dev@local')
   const [pick, setPick] = useState<Role>('approver')
@@ -32,7 +54,7 @@ function AuthBar() {
           data-testid="sign-out"
           className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700"
         >
-          <LogOut size={12} /> Sign out
+          <LogOut size={12} /> {t('auth.signout')}
         </button>
       </div>
     )
@@ -43,7 +65,7 @@ function AuthBar() {
       <input
         value={email}
         onChange={(e) => setEmail(e.target.value)}
-        placeholder="email"
+        placeholder={t('auth.email.placeholder')}
         data-testid="auth-email"
         className="rounded-lg border px-2 py-1 text-xs dark:border-gray-600 dark:bg-gray-700 dark:text-white"
       />
@@ -64,13 +86,13 @@ function AuthBar() {
         data-testid="auth-dev-signin"
         className="rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700"
       >
-        Get dev token
+        {t('auth.signin.dev')}
       </button>
-      <span className="text-xs text-gray-400">or</span>
+      <span className="text-xs text-gray-400">{t('auth.or')}</span>
       <input
         value={paste}
         onChange={(e) => setPaste(e.target.value)}
-        placeholder="paste JWT"
+        placeholder={t('auth.jwt.placeholder')}
         data-testid="auth-paste"
         className="w-56 rounded-lg border px-2 py-1 text-xs dark:border-gray-600 dark:bg-gray-700 dark:text-white"
       />
@@ -78,7 +100,7 @@ function AuthBar() {
         onClick={() => paste && signInPaste(paste)}
         className="rounded-lg border px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
       >
-        Use token
+        {t('auth.signin.paste')}
       </button>
       {err && <span className="text-xs text-red-500">{err}</span>}
     </div>
@@ -88,24 +110,26 @@ function AuthBar() {
 type TabKey = 'articles' | 'social' | 'reels'
 
 export default function ContentEngine() {
+  const { t } = useI18n()
   const [tab, setTab] = useState<TabKey>('articles')
 
   const tabs: { key: TabKey; label: string; icon: typeof FileText }[] = [
-    { key: 'articles', label: 'Articles', icon: FileText },
-    { key: 'social', label: 'Social', icon: Video },
-    { key: 'reels', label: 'Reels', icon: Film },
+    { key: 'articles', label: t('tab.articles'), icon: FileText },
+    { key: 'social', label: t('tab.social'), icon: Video },
+    { key: 'reels', label: t('tab.reels'), icon: Film },
   ]
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-6" data-testid="content-engine">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Content Engine</h1>
+          <h1 className="text-2xl font-bold text-gray-900 dark:text-white">{t('app.title')}</h1>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
-            Approval queue &amp; publishing — articles, social posts, reels
+            {t('app.subtitle')}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <LocaleSwitcher />
           <ThemeToggle />
           <AuthBar />
         </div>
