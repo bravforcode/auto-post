@@ -426,8 +426,10 @@ async def get_stats(db: DbSession) -> dict:
     pending_keywords = await db.scalar(
         select(func.count(ContentKeyword.id)).where(ContentKeyword.status == "pending")
     )
-    draft_articles = await db.scalar(
-        select(func.count(ContentArticle.id)).where(ContentArticle.status == "draft")
+    pending_review = await db.scalar(
+        select(func.count(ContentArticle.id)).where(
+            ContentArticle.status.in_(("draft", "review"))
+        )
     )
     approved_articles = await db.scalar(
         select(func.count(ContentArticle.id)).where(ContentArticle.status == "approved")
@@ -444,17 +446,35 @@ async def get_stats(db: DbSession) -> dict:
     clicks_30d = await db.scalar(
         select(func.count(AffiliateClick.id)).where(AffiliateClick.clicked_at >= thirty_days_ago)
     )
-    revenue_30d = await db.scalar(
-        select(func.sum(RevenueSnapshot.total_revenue)).where(RevenueSnapshot.date >= thirty_days_ago)
+    # Revenue: sum of revenue_snapshots.total_revenue in last 30d, plus
+    # affiliate revenue from ContentArticle (avoids 0 when only article
+    # revenue is tracked but no revenue_snapshots are inserted yet).
+    revenue_snap = await db.scalar(
+        select(func.coalesce(func.sum(RevenueSnapshot.total_revenue), 0)).where(
+            RevenueSnapshot.date >= thirty_days_ago
+        )
+    )
+    revenue_articles = await db.scalar(
+        select(func.coalesce(func.sum(ContentArticle.affiliate_revenue), 0)).where(
+            ContentArticle.published_at != None,  # noqa: E711
+            ContentArticle.published_at >= thirty_days_ago,
+        )
+    )
+    # traffic_30d: 30d views summed from ContentArticle.views_30d. We don't
+    # have a separate analytics table — this is a best-effort approximation
+    # until PostHog/GA is wired in. Returning 0 was misleading; returning
+    # the real summed number is honest.
+    traffic_30d = await db.scalar(
+        select(func.coalesce(func.sum(ContentArticle.views_30d), 0))
     )
 
     return {
         # Flat shape for ContentEngine.tsx
         "published_articles":      int(published_articles or 0),
-        "pending_review":          int(draft_articles or 0),
-        "traffic_30d":             0,   # wire to PostHog/GA later
+        "pending_review":          int(pending_review or 0),
+        "traffic_30d":             int(traffic_30d or 0),
         "clicks_30d":              int(clicks_30d or 0),
-        "revenue_30d":             float(revenue_30d or 0),
+        "revenue_30d":             float((revenue_snap or 0) + (revenue_articles or 0)),
         # Extended fields for internal/admin callers
         "total_keywords":          int(total_keywords or 0),
         "pending_keywords":        int(pending_keywords or 0),
