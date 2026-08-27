@@ -1,5 +1,6 @@
 """Celery application — standalone build (spec §1 Queue: Redis shared)."""
 from celery import Celery
+from celery.schedules import crontab
 
 from backend.app.config import settings
 from backend.app.tasks.queues import DEFAULT_QUEUE
@@ -8,7 +9,10 @@ celery_app = Celery(
     "auto_post",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["backend.tasks.content_engine_tasks"],
+    include=[
+        "backend.tasks.content_engine_tasks",
+        "backend.app.tasks.audit_retention",
+    ],
 )
 
 celery_app.conf.update(
@@ -21,3 +25,14 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     task_acks_late=True,
 )
+
+# --- Beat schedule (only honoured by a beat-enabled worker) -----------------
+# Audit log retention runs once a day at 03:00 Bangkok time. Tweak
+# AUDIT_RETENTION_DAYS in settings to extend or shorten the window.
+celery_app.conf.beat_schedule = {
+    "audit-retention-daily": {
+        "task": "backend.app.tasks.audit_retention.purge_audit_log",
+        "schedule": crontab(hour=3, minute=0),
+        "kwargs": {"retention_days": 90},  # overridden by env if set
+    },
+}

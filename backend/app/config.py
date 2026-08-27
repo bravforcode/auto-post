@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     port: int = 8000
     dashboard_url: str = "https://bravos.ai"
 
+    # --- Audit log retention ---
+    # approval_audit_log is purged by a daily Celery beat task; the
+    # retention window is in days. Default 90 matches common SOC2
+    # guidance for non-financial approvals. Increase for compliance.
+    audit_retention_days: int = 90
+
     # --- Meta (unified naming — automation/ + agents both use these) ---
     meta_page_token: str = ""
     meta_page_id: str = ""
