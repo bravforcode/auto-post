@@ -116,7 +116,18 @@ install_middleware(app)
 # decorator in api routers can read it. Exception handler converts the
 # RateLimitExceeded into a 429 with a JSON body.
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+
+@app.exception_handler(RateLimitExceeded)
+async def _rate_limit_handler(request, exc):
+    """Bump the rate_limited_total metric before delegating to slowapi."""
+    try:
+        route = request.scope.get("route")
+        path = getattr(route, "path", request.url.path)
+        metrics.rate_limited_total.inc(method=request.method, path=path)
+    except Exception:
+        pass
+    return _rate_limit_exceeded_handler(request, exc)
 
 # CORS: explicit origin list in prod (no wildcard). Empty env var must
 # not nuke CORS silently — falls back to ["*"] only when JWT_SECRET is
@@ -169,6 +180,47 @@ async def healthz() -> dict:
         "auth": "open-dev" if not settings.jwt_secret else "jwt",
         "database": str(engine.url).split("@")[-1],  # never leak credentials
     }
+
+
+@app.get("/metrics")
+async def metrics_endpoint() -> "Response":  # type: ignore[name-defined]
+    """Prometheus-compatible metrics exposition.
+
+    Auto-scraped by Prometheus / VictoriaMetrics / Datadog Agent. Output
+    is OpenMetrics text format (compatible with all scrapers). Endpoint
+    is intentionally unauthenticated — metrics are non-sensitive and
+    Prometheus doesn't carry Bearer tokens. Restrict via network policy
+    or add a CORS allow-list if exposed to the public internet.
+    """
+    from fastapi.responses import PlainTextResponse
+
+    # Cheap one-shot row count scrape so the dashboard reflects a real
+    # table size, not a stale cache. Wrapped in try/except so a transient
+    # DB hiccup doesn't take the whole endpoint down.
+    try:
+        from sqlalchemy import text
+
+        from backend.models.content_engine import ContentArticle
+        from backend.models.social import ReelQueueItem, SocialPost
+
+        async with engine.begin() as conn:
+            for model, name in (
+                (ContentArticle, "content_articles"),
+                (SocialPost, "social_posts"),
+                (ReelQueueItem, "reels_queue"),
+            ):
+                row = await conn.execute(
+                    text(f"SELECT count(*) FROM {model.__tablename__}")
+                )
+                metrics.db_rows.set(float(row.scalar() or 0), table=name)
+    except Exception:
+        # Don't fail the whole endpoint on a DB blip.
+        pass
+
+    return PlainTextResponse(
+        content=metrics.render(),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 # --- token issuance (spec §2.1) --------------------------------------------

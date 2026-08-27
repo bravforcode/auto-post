@@ -1,6 +1,8 @@
 """Celery tasks for the content engine pipeline."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -8,8 +10,11 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
+
 from backend.app.config import settings
 from backend.app.database import AsyncSessionLocal
+from backend.app.metrics import metrics
 from backend.models.content_engine import ContentArticle, ContentKeyword
 from backend.content_engine_service import (
     compute_content_hash,
@@ -184,23 +189,64 @@ async def _publish_article(article_id: str) -> dict[str, Any]:
         await db.commit()
 
         # ── Trigger static site rebuild via configured webhook ────────────────
-        # Uses settings.SITE_REBUILD_WEBHOOK_MAP (parses SITE_REBUILD_WEBHOOKS env)
-        # Set in .env: SITE_REBUILD_WEBHOOKS=site_a=https://...,site_b=https://...
-        target_webhook = settings.SITE_REBUILD_WEBHOOK_MAP.get(article.site)
-        if target_webhook:
-            import httpx
-            try:
-                async with httpx.AsyncClient() as client:
-                    resp = await client.post(
-                        target_webhook,
-                        timeout=5.0,
-                        json={"event": "rebuild", "site": article.site, "article_id": article_id},
-                    )
-                    logger.info("Rebuild webhook fired for %s → %s", article.site, resp.status_code)
-            except Exception as e:
-                logger.error("Rebuild webhook failed for %s: %s", article.site, e)
-        else:
-            logger.debug("No rebuild webhook configured for site=%s (set SITE_REBUILD_WEBHOOKS)", article.site)
+        # When SITE_REBUILD_WEBHOOK_SECRET is set we also send an
+        # X-Rebuild-Signature header (HMAC-SHA256 of the body) so the
+        # receiver can reject unsigned calls — anyone scraping the URL
+        # otherwise gets a free "rebuild my site" button.
+        await _fire_rebuild_webhook(article_id=article_id, site=article.site)
+
+
+def _sign_rebuild_body(secret: str, body: bytes) -> str:
+    """HMAC-SHA256 of *body* with *secret*, returned as a hex digest.
+
+    Extracted so tests can verify signing behaviour without firing HTTP.
+    """
+    return hmac.new(secret.encode("utf-8"), body, hashlib.sha256).hexdigest()
+
+
+async def _fire_rebuild_webhook(article_id: str, site: str) -> None:
+    """Fire the configured rebuild webhook for *site*, signed if a secret
+    is configured. Best-effort: failures are logged but never raised —
+    a failed webhook must not block an already-committed publish.
+    """
+    # Lazy settings read so test monkeypatching of `cfg.settings` (which
+    # rebinds the attribute but not the module-level `settings` name)
+    # actually takes effect.
+    from backend.app.config import settings as _s
+    target_webhook = _s.SITE_REBUILD_WEBHOOK_MAP.get(site)
+    if not target_webhook:
+        logger.debug(
+            "No rebuild webhook configured for site=%s (set SITE_REBUILD_WEBHOOKS)",
+            site,
+        )
+        return
+    body = json.dumps(
+        {"event": "rebuild", "site": site, "article_id": article_id},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    secret = _s.site_rebuild_webhook_secret
+    if secret:
+        sig = _sign_rebuild_body(secret, body)
+        headers["X-Rebuild-Signature"] = f"sha256={sig}"
+    else:
+        logger.warning(
+            "Firing UNSIGNED rebuild webhook to %s for site=%s. "
+            "Set SITE_REBUILD_WEBHOOK_SECRET to enable HMAC verification.",
+            target_webhook,
+            site,
+        )
+    try:
+        async with httpx.AsyncClient() as client:
+            resp = await client.post(
+                target_webhook,
+                timeout=5.0,
+                content=body,
+                headers=headers,
+            )
+            logger.info("Rebuild webhook fired for %s → %s", site, resp.status_code)
+    except Exception as e:
+        logger.error("Rebuild webhook failed for %s: %s", site, e)
 
         logger.info(
             "Article published: %s (site=%s, lang=%s)",
@@ -491,12 +537,15 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
 def publish_social_task(self, post_id: str) -> dict[str, Any]:
     """Publish an approved social post (spec §2.4)."""
     try:
-        return execute_managed_async_task(
+        result = execute_managed_async_task(
             task_name="content_engine.publish_social",
             queue=DEFAULT_QUEUE,
             coroutine_factory=lambda: _publish_social(post_id),
         )
+        metrics.publish_tasks_total.inc(task="publish_social", outcome="ok")
+        return result
     except Exception as exc:
+        metrics.publish_tasks_total.inc(task="publish_social", outcome="error")
         logger.warning("Social publish failed for %s: %s", post_id, exc)
         raise self.retry(exc=exc, countdown=60)
 
@@ -511,11 +560,14 @@ def publish_social_task(self, post_id: str) -> dict[str, Any]:
 def publish_reel_task(self, reel_id: str) -> dict[str, Any]:
     """Publish a queued reel: R2 upload -> IG/FB (spec §2.4)."""
     try:
-        return execute_managed_async_task(
+        result = execute_managed_async_task(
             task_name="content_engine.publish_reel",
             queue=DEFAULT_QUEUE,
             coroutine_factory=lambda: _publish_reel(reel_id),
         )
+        metrics.publish_tasks_total.inc(task="publish_reel", outcome="ok")
+        return result
     except Exception as exc:
+        metrics.publish_tasks_total.inc(task="publish_reel", outcome="error")
         logger.warning("Reel publish failed for %s: %s", reel_id, exc)
         raise self.retry(exc=exc, countdown=60)
