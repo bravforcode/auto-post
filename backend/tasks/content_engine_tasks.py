@@ -372,7 +372,7 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
     """reels_queue: pending/ready -> published. R2 upload -> IG reel + FB reel."""
     from pathlib import Path
 
-    from backend.models.social import ReelQueueItem
+    from backend.models.social import ApprovalAuditLog, ReelQueueItem
     from backend.services.media_service import upload_to_r2
 
     async with AsyncSessionLocal() as session:
@@ -453,14 +453,13 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
                 )
                 if already_done:
                     row.status = "published"  # all legs done on earlier attempts
-                    row.published_at = row.published_at or datetime.now(UTC)
                     row.error_message = None
                 else:
                     row.status = "ready"  # no credentials to publish anywhere yet
                     row.error_message = "no IG/FB/TikTok/YouTube credentials set"
             else:
                 row.status = "published"
-                row.published_at = datetime.now(UTC)
+                row.error_message = None  # clear stale message from earlier failed attempt
             session.add(ApprovalAuditLog(
                 entity_type="reel", entity_id=str(row.id),
                 action="publish", from_status="ready",
