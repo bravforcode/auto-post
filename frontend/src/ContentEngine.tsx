@@ -98,6 +98,7 @@ function AuthBar() {
       />
       <button
         onClick={() => paste && signInPaste(paste)}
+        data-testid="auth-paste-submit"
         className="rounded-lg border px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
       >
         {t('auth.signin.paste')}
