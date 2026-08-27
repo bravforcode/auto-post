@@ -88,6 +88,11 @@ class Settings(BaseSettings):
 
     # --- Publish webhooks: SITE_REBUILD_WEBHOOKS=site_a=https://...,site_b=... ---
     site_rebuild_webhooks: str = ""
+    # Optional shared secret. When set, the rebuild webhook includes an
+    # X-Rebuild-Signature: sha256=<hex> header so the receiver can reject
+    # calls without the matching HMAC. Without a secret, the webhook is
+    # signed by nothing — anyone who learns the URL can trigger a rebuild.
+    site_rebuild_webhook_secret: str = ""
 
     # --- R2 / S3 media upload (spec §2.5 MediaService.upload_to_r2) ---
     r2_account_id: str = ""
