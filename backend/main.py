@@ -21,7 +21,12 @@ from backend.app.auth import ALL_ROLES, create_access_token
 from backend.app.config import settings
 from backend.app.csrf import CSRF_TTL_SECONDS, mint_csrf_token
 from backend.app.database import Base, engine
+from backend.app.metrics import install_middleware, metrics
 from backend.app.rate_limit import LIMIT_AUTH_TOKEN, limiter
+from backend.app.structlog_setup import configure_logging
+
+# Configure structured JSON logging before anything else writes logs.
+configure_logging(settings.env)
 from backend.api.content_engine import router as content_router
 from backend.api.social import reels_router, social_router
 from backend.models.content_engine import (
@@ -103,6 +108,9 @@ app = FastAPI(
     version="1.0.0-standalone",
     lifespan=lifespan,
 )
+
+# Auto-record request count + duration on every endpoint.
+install_middleware(app)
 
 # Rate limiter wiring (slowapi). Must be on app.state so the @limiter.limit
 # decorator in api routers can read it. Exception handler converts the
