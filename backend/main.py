@@ -12,12 +12,15 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from backend.app.auth import ALL_ROLES, create_access_token
 from backend.app.config import settings
 from backend.app.database import Base, engine
+from backend.app.rate_limit import LIMIT_AUTH_TOKEN, limiter
 from backend.api.content_engine import router as content_router
 from backend.api.social import reels_router, social_router
 from backend.models.content_engine import (
@@ -100,6 +103,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Rate limiter wiring (slowapi). Must be on app.state so the @limiter.limit
+# decorator in api routers can read it. Exception handler converts the
+# RateLimitExceeded into a 429 with a JSON body.
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
 _raw_origins = [o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
@@ -134,7 +143,8 @@ class TokenRequest(BaseModel):
 
 
 @app.post("/api/v1/auth/token")
-async def issue_token(payload: TokenRequest) -> dict:
+@limiter.limit(LIMIT_AUTH_TOKEN)
+async def issue_token(request: Request, payload: TokenRequest) -> dict:
     """Issue a JWT with a role claim.
 
     Open mode (no JWT_SECRET + development): allowed — local dev convenience.

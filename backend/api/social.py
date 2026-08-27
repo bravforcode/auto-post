@@ -8,13 +8,14 @@ from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.auth import Principal, require_role
 from backend.app.database import get_db
+from backend.app.rate_limit import LIMIT_WRITE_HEAVY, apply_limits
 from backend.models.social import ApprovalAuditLog, ReelQueueItem, SocialPost
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -121,7 +122,7 @@ async def list_social_posts(
 
 
 @social_router.post("/posts", response_model=SocialPostOut, status_code=201)
-async def create_social_post(db: DbSession, payload: SocialPostCreate, user: EditorUser) -> SocialPostOut:
+async def create_social_post(request: Request, db: DbSession, payload: SocialPostCreate, user: EditorUser) -> SocialPostOut:
     row = SocialPost(site=payload.site, channel=payload.channel, body=payload.body, created_by=user.email)
     db.add(row)
     await db.flush()
@@ -133,7 +134,7 @@ async def create_social_post(db: DbSession, payload: SocialPostCreate, user: Edi
 
 
 @social_router.patch("/posts/{post_id}/approve", response_model=SocialPostOut)
-async def approve_social_post(post_id: UUID, db: DbSession, user: ApproverUser) -> SocialPostOut:
+async def approve_social_post(request: Request, post_id: UUID, db: DbSession, user: ApproverUser) -> SocialPostOut:
     row = await db.get(SocialPost, str(post_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Social post not found")
@@ -149,7 +150,7 @@ async def approve_social_post(post_id: UUID, db: DbSession, user: ApproverUser) 
 
 
 @social_router.post("/posts/{post_id}/publish", status_code=202)
-async def publish_social_post(post_id: UUID, db: DbSession, user: ApproverUser) -> dict:
+async def publish_social_post(request: Request, post_id: UUID, db: DbSession, user: ApproverUser) -> dict:
     row = await db.get(SocialPost, str(post_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Social post not found")
@@ -189,7 +190,7 @@ async def list_reels(
 
 
 @reels_router.post("", response_model=ReelOut, status_code=201)
-async def create_reel(db: DbSession, payload: ReelCreate, user: EditorUser) -> ReelOut:
+async def create_reel(request: Request, db: DbSession, payload: ReelCreate, user: EditorUser) -> ReelOut:
     row = ReelQueueItem(clip_path=payload.clip_path, caption=payload.caption)
     db.add(row)
     await db.flush()
@@ -201,7 +202,7 @@ async def create_reel(db: DbSession, payload: ReelCreate, user: EditorUser) -> R
 
 
 @reels_router.patch("/{reel_id}/approve", response_model=ReelOut)
-async def approve_reel(reel_id: UUID, db: DbSession, user: ApproverUser) -> ReelOut:
+async def approve_reel(request: Request, reel_id: UUID, db: DbSession, user: ApproverUser) -> ReelOut:
     row = await db.get(ReelQueueItem, str(reel_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Reel not found")
@@ -216,7 +217,7 @@ async def approve_reel(reel_id: UUID, db: DbSession, user: ApproverUser) -> Reel
 
 
 @reels_router.post("/{reel_id}/publish", status_code=202)
-async def publish_reel(reel_id: UUID, db: DbSession, user: ApproverUser) -> dict:
+async def publish_reel(request: Request, reel_id: UUID, db: DbSession, user: ApproverUser) -> dict:
     row = await db.get(ReelQueueItem, str(reel_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Reel not found")
@@ -234,3 +235,20 @@ async def publish_reel(reel_id: UUID, db: DbSession, user: ApproverUser) -> dict
                  notes=None if dispatched else "broker unavailable — dispatch deferred")
     await db.commit()
     return {"status": "queued" if dispatched else "queued_stored", "dispatched": dispatched, "reel_id": str(reel_id)}
+
+
+# --- Rate limiting -----------------------------------------------------------
+# Same heavy/light split as content_engine: create is expensive (DB writes +
+# downstream API calls), state transitions are cheap.
+apply_limits(
+    social_router,
+    {
+        "/posts": LIMIT_WRITE_HEAVY,
+    },
+)
+apply_limits(
+    reels_router,
+    {
+        "": LIMIT_WRITE_HEAVY,  # POST /reels/
+    },
+)

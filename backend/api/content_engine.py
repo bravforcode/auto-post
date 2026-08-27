@@ -4,13 +4,14 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.database import get_db
 from backend.app.auth import Principal, get_current_user_from_token, require_role
+from backend.app.rate_limit import LIMIT_WRITE_HEAVY, LIMIT_WRITE_LIGHT, apply_limits
 from backend.models.content_engine import (
     AffiliateClick,
     AffiliateProgram,
@@ -101,7 +102,7 @@ async def list_keywords(
 
 
 @router.post("/keywords", response_model=ContentKeywordOut, status_code=201)
-async def create_keyword(db: DbSession, payload: ContentKeywordCreate, user: EditorUser) -> ContentKeywordOut:
+async def create_keyword(request: Request, db: DbSession, payload: ContentKeywordCreate, user: EditorUser) -> ContentKeywordOut:
     row = ContentKeyword(**payload.model_dump())
     db.add(row)
     await db.commit()
@@ -111,7 +112,7 @@ async def create_keyword(db: DbSession, payload: ContentKeywordCreate, user: Edi
 
 @router.post("/keywords/batch", response_model=list[ContentKeywordOut], status_code=201)
 async def batch_create_keywords(
-    db: DbSession, payloads: list[ContentKeywordCreate], user: EditorUser
+    request: Request, db: DbSession, payloads: list[ContentKeywordCreate], user: EditorUser
 ) -> list[ContentKeywordOut]:
     rows = [ContentKeyword(**p.model_dump()) for p in payloads]
     db.add_all(rows)
@@ -130,7 +131,7 @@ async def get_keyword(keyword_id: UUID, db: DbSession) -> ContentKeywordOut:
 
 
 @router.patch("/keywords/{keyword_id}", response_model=ContentKeywordOut)
-async def patch_keyword(keyword_id: UUID, db: DbSession, payload: ContentKeywordPatch, user: EditorUser) -> ContentKeywordOut:
+async def patch_keyword(request: Request, keyword_id: UUID, db: DbSession, payload: ContentKeywordPatch, user: EditorUser) -> ContentKeywordOut:
     row = await db.get(ContentKeyword, str(keyword_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword not found")
@@ -142,7 +143,7 @@ async def patch_keyword(keyword_id: UUID, db: DbSession, payload: ContentKeyword
 
 
 @router.delete("/keywords/{keyword_id}", status_code=204)
-async def delete_keyword(keyword_id: UUID, db: DbSession, user: ApproverUser) -> None:
+async def delete_keyword(request: Request, keyword_id: UUID, db: DbSession, user: ApproverUser) -> None:
     row = await db.get(ContentKeyword, str(keyword_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword not found")
@@ -183,7 +184,7 @@ async def list_articles(
 
 
 @router.post("/articles", response_model=ContentArticleOut, status_code=201)
-async def create_article(db: DbSession, payload: ContentArticleCreate, user: EditorUser) -> ContentArticleOut:
+async def create_article(request: Request, db: DbSession, payload: ContentArticleCreate, user: EditorUser) -> ContentArticleOut:
     row = ContentArticle(**payload.model_dump())
     db.add(row)
     await db.commit()
@@ -200,7 +201,7 @@ async def get_article(article_id: UUID, db: DbSession) -> ContentArticleOut:
 
 
 @router.patch("/articles/{article_id}", response_model=ContentArticleOut)
-async def patch_article(article_id: UUID, db: DbSession, payload: ContentArticlePatch, user: EditorUser) -> ContentArticleOut:
+async def patch_article(request: Request, article_id: UUID, db: DbSession, payload: ContentArticlePatch, user: EditorUser) -> ContentArticleOut:
     row = await db.get(ContentArticle, str(article_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
@@ -214,6 +215,7 @@ async def patch_article(article_id: UUID, db: DbSession, payload: ContentArticle
 
 @router.patch("/articles/{article_id}/approve", response_model=ContentArticleOut)
 async def approve_article(
+    request: Request,
     article_id: UUID,
     db: DbSession,
     current_user: ApproverUser,
@@ -245,6 +247,7 @@ async def approve_article(
 
 @router.patch("/articles/{article_id}/reject", response_model=ContentArticleOut)
 async def reject_article(
+    request: Request,
     article_id: UUID,
     db: DbSession,
     current_user: ApproverUser,
@@ -276,7 +279,7 @@ async def reject_article(
 
 
 @router.post("/articles/{article_id}/publish", response_model=ContentArticleOut)
-async def publish_article(article_id: UUID, db: DbSession, current_user: ApproverUser) -> ContentArticleOut:
+async def publish_article(request: Request, article_id: UUID, db: DbSession, current_user: ApproverUser) -> ContentArticleOut:
     row = await db.get(ContentArticle, str(article_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
@@ -322,7 +325,7 @@ async def list_affiliate_programs(
 
 @router.post("/affiliate-programs", response_model=AffiliateProgramOut, status_code=201)
 async def create_affiliate_program(
-    db: DbSession, payload: AffiliateProgramCreate, user: EditorUser
+    request: Request, db: DbSession, payload: AffiliateProgramCreate, user: EditorUser
 ) -> AffiliateProgramOut:
     row = AffiliateProgram(**payload.model_dump())
     db.add(row)
@@ -341,7 +344,7 @@ async def get_affiliate_program(program_id: UUID, db: DbSession) -> AffiliatePro
 
 @router.patch("/affiliate-programs/{program_id}", response_model=AffiliateProgramOut)
 async def patch_affiliate_program(
-    program_id: UUID, db: DbSession, payload: AffiliateProgramPatch, user: EditorUser
+    request: Request, program_id: UUID, db: DbSession, payload: AffiliateProgramPatch, user: EditorUser
 ) -> AffiliateProgramOut:
     row = await db.get(AffiliateProgram, str(program_id))
     if row is None:
@@ -354,7 +357,7 @@ async def patch_affiliate_program(
 
 
 @router.delete("/affiliate-programs/{program_id}", status_code=204)
-async def delete_affiliate_program(program_id: UUID, db: DbSession, user: ApproverUser) -> None:
+async def delete_affiliate_program(request: Request, program_id: UUID, db: DbSession, user: ApproverUser) -> None:
     row = await db.get(AffiliateProgram, str(program_id))
     if row is None:
         raise HTTPException(status_code=404, detail="Affiliate program not found")
@@ -481,7 +484,7 @@ class ScheduleRequest(BaseModel):
 
 
 @router.post("/schedule", status_code=202)
-async def schedule_article(db: DbSession, req: ScheduleRequest, current_user: ApproverUser) -> dict:
+async def schedule_article(request: Request, db: DbSession, req: ScheduleRequest, current_user: ApproverUser) -> dict:
     """Schedule a published-flow for an approved article (spec §2.3).
 
     Validation per spec §4: scheduled_at must be in the future.
@@ -529,7 +532,7 @@ async def schedule_article(db: DbSession, req: ScheduleRequest, current_user: Ap
 
 
 @router.post("/generate", status_code=202)
-async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: ApproverUser) -> dict:
+async def trigger_generation(request: Request, db: DbSession, req: GenerateRequest, current_user: ApproverUser) -> dict:
     """Queue an article generation job. Returns immediately (async Celery).
 
     Fix: status set to 'pending' (not 'draft') before dispatch so the Celery
@@ -583,7 +586,7 @@ async def trigger_generation(db: DbSession, req: GenerateRequest, current_user: 
 
 
 @router.post("/publish", status_code=202)
-async def trigger_publish(db: DbSession, req: PublishRequest, current_user: ApproverUser) -> dict:
+async def trigger_publish(request: Request, db: DbSession, req: PublishRequest, current_user: ApproverUser) -> dict:
     """Queue a publish job for an approved article."""
     from backend.tasks.content_engine_tasks import publish_article_task
 
@@ -603,3 +606,21 @@ async def trigger_publish(db: DbSession, req: PublishRequest, current_user: Appr
         await db.commit()
         return {"status": "queued_stored", "dispatched": False, "article_id": str(req.article_id)}
     return {"status": "queued", "dispatched": True, "article_id": str(req.article_id)}
+
+
+# --- Rate limiting -----------------------------------------------------------
+# Apply slowapi limits to write routes in-place. Heavier limits on create
+# (artificial content / expensive DB writes) and lighter on state-transition
+# (approve / reject / publish / schedule) so an approver's normal workflow
+# isn't blocked.
+apply_limits(
+    router,
+    {
+        "/keywords": LIMIT_WRITE_HEAVY,
+        "/articles": LIMIT_WRITE_HEAVY,
+        "/affiliate-programs": LIMIT_WRITE_HEAVY,
+        "/schedule": LIMIT_WRITE_LIGHT,
+        "/generate": LIMIT_WRITE_LIGHT,
+        "/publish": LIMIT_WRITE_LIGHT,
+    },
+)
