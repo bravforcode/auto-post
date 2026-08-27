@@ -23,3 +23,14 @@ clips/*.mp4
 tools/
 scripts/*.pid
 scripts/e2e_*.txt
+scripts/_mig_test.db
+scripts/uvicorn_*.log
+scripts/vite_preview*.log
+scripts/bun_*.log
+.envrc
+.auto-post.pid
+.flask.pid
+.claude/
+.opencode/
+.opencode-data/
+.mcp_config*
