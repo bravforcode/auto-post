@@ -6,11 +6,14 @@ Why a module: slowapi.Limiter reads the key from the request via
 instance across the app — creating one per router means three independent
 counters that an attacker can round-robin through.
 """
+import logging
 import os
 
 from fastapi import APIRouter
 from slowapi import Limiter
 from slowapi.util import get_remote_address
+
+logger = logging.getLogger(__name__)
 
 # In-memory storage is the default and is per-process. For multi-worker
 # production (gunicorn -w N) swap to ``storage_uri="redis://..."``.
@@ -54,6 +57,37 @@ def _resolve_storage_uri() -> str:
 
 
 _storage = _resolve_storage_uri()
+
+# Loud warnings when the resolved storage is sub-optimal for
+# production. The operator grep target is "rate_limit" so a
+# kubectl logs ... | grep rate_limit surfaces these immediately.
+if _storage == "memory://":
+    logger.warning(
+        "rate_limit: storage_uri=memory:// — counter is per-process. "
+        "An attacker (or a misconfigured multi-worker deploy) can round-"
+        "robin requests across workers to bypass the cap. Set "
+        "RATE_LIMIT_STORAGE_URI=redis://... to enforce the cap cluster-wide."
+    )
+    # Multi-worker detector. UVICORN_WORKERS is the conventional env
+    # var for `gunicorn -w N` / `uvicorn --workers N`. We also peek
+    # at WEB_CONCURRENCY (Heroku) and the operator-known gunicorn
+    # flag.
+    try:
+        n_workers = int(
+            os.getenv("UVICORN_WORKERS")
+            or os.getenv("WEB_CONCURRENCY")
+            or os.getenv("GUNICORN_WORKERS")
+            or "0"
+        )
+    except ValueError:
+        n_workers = 0
+    if n_workers > 1:
+        logger.warning(
+            "rate_limit: detected %d workers with memory:// storage — "
+            "each worker has its own counter, so the effective cap is "
+            "N × the per-worker cap. Switch to redis:// storage.",
+            n_workers,
+        )
 
 limiter = Limiter(
     key_func=get_remote_address,
