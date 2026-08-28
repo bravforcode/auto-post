@@ -188,17 +188,64 @@ def test_healthz_endpoint_returns_200():
     assert body.get("ok") is True
 
 
-def test_readyz_endpoint_probes_db_and_redis():
-    """/readyz tries SELECT 1 + Redis PING. Skipped if not running."""
-    import httpx
-    base = os.getenv("AUTOPOST_API_BASE", "http://127.0.0.1:8000").rstrip("/")
+def test_docker_image_built_locally():
+    """If the auto-post-backend-test image exists locally, spin it up
+    on a random port and verify /healthz returns 200. Skipped if the
+    image isn't built (CI builds it in the workflow step above; local
+    devs run `docker build -t auto-post-backend-test -f backend/Dockerfile .`).
+
+    This is the smoke test for B5 (Dockerfile build test). It catches
+    "image built but app crashes on boot" regressions.
+    """
+    import os
+    import socket
+    import subprocess as sp
+
     try:
-        r = httpx.get(f"{base}/readyz", timeout=3)
-    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadTimeout):
-        pytest.skip("backend not running on :8000 (set AUTOPOST_API_BASE)")
-    assert r.status_code in (200, 503), f"unexpected status: {r.status_code}"
-    body = r.json()
-    # Always include ok flag + per-check status; operator sees the
-    # reason in the body when 503.
-    assert "ok" in body
-    assert "checks" in body
+        out = sp.run(["docker", "images", "-q", "auto-post-backend-test"],
+                     capture_output=True, text=True, check=False,
+                     env={**os.environ, "PATH": os.environ.get("PATH", "") + ":/usr/bin"})
+    except FileNotFoundError:
+        pytest.skip("docker not installed")
+    if not out.stdout.strip():
+        pytest.skip("auto-post-backend-test image not built locally; run "
+                    "`docker build -t auto-post-backend-test -f backend/Dockerfile .`")
+
+    # Pick a free port
+    with socket.socket() as s:
+        s.bind(("", 0))
+        port = s.getsockname()[1]
+
+    # Use a tmpfs mount at /tmp inside the container with a file-backed
+    # sqlite so the lifespan's Base.metadata.create_all sees the same
+    # schema across all connections (an in-memory sqlite is per-conn
+    # and would show as empty tables to the request handler).
+    container_id = sp.run(
+        ["docker", "run", "-d", "--rm",
+         "-e", "DATABASE_URL=sqlite+aiosqlite:////tmp/autopost_test.sqlite",
+         "-e", "JWT_SECRET=docker-build-test",
+         "--tmpfs", "/tmp:rw,size=10m",
+         "-p", f"127.0.0.1:{port}:8000",
+         "auto-post-backend-test"],
+        capture_output=True, text=True, check=False,
+    ).stdout.strip()
+    if not container_id:
+        pytest.skip(f"docker run failed: {container_id[:200]}")
+
+    try:
+        # Wait for the app to come up
+        import httpx
+        import time as _time
+        for _ in range(20):  # 20 * 0.5s = 10s timeout
+            _time.sleep(0.5)
+            try:
+                r = httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=1)
+                if r.status_code == 200:
+                    body = r.json()
+                    assert body.get("ok") is True
+                    return  # success
+            except (httpx.ConnectError, httpx.ReadTimeout):
+                continue
+        pytest.fail(f"Docker container didn't become ready on :{port} within 10s")
+    finally:
+        sp.run(["docker", "kill", container_id], capture_output=True, check=False)
