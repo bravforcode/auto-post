@@ -22,14 +22,42 @@ from typing import Callable
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _subprocess_call(cmd: list[str]) -> tuple[int, str]:
-    """Run a command in the repo root. Returns (returncode, stdout)."""
-    r = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        cwd=str(ROOT),
-    )
+def _subprocess_call(cmd: list[str], timeout: int | None = None) -> tuple[int, str]:
+    """Run a command in the repo root. Returns (returncode, stdout).
+
+    The timeout defaults to RUN_DAILY_SUBPROCESS_TIMEOUT env var
+    (fallback 300s) so a hung child cannot block the cron
+    indefinitely. We swallow TimeoutExpired and surface a
+    non-zero rc + a 'timeout' reason so the orchestrator can
+    detect and the operator can see what happened.
+    """
+    if timeout is None:
+        try:
+            timeout = int(os.environ.get("RUN_DAILY_SUBPROCESS_TIMEOUT", "300"))
+        except ValueError:
+            timeout = 300
+    try:
+        r = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            cwd=str(ROOT),
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # Subprocess.run raises TimeoutExpired; we catch and
+        # convert to the same (rc, output) shape so callers don't
+        # need to know about it.
+        partial = (exc.stdout or b"") if exc.stdout else ""
+        if isinstance(partial, bytes):
+            partial = partial.decode("utf-8", errors="replace")
+        stderr = (exc.stderr or b"") if exc.stderr else ""
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode("utf-8", errors="replace")
+        return (
+            124,  # convention: 124 = timeout (matches GNU `timeout` exit)
+            f"timeout after {timeout}s\nstdout: {partial}\nstderr: {stderr}",
+        )
     return r.returncode, (r.stdout or "") + (r.stderr or "")
 
 
@@ -105,11 +133,18 @@ def run_once(
     fb_items = [i for i in data["items"] if i["channel"] == "facebook" and i.get("status") == "queue"]
     tiktok_items = [i for i in data["items"] if i["channel"] == "tiktok"]
 
-    # 3. Auto-post FB (only if token configured — otherwise queue only)
-    if fb_items and env.get("META_PAGE_TOKEN"):
-        post_fn(fb_items[0]["body"])
+    # 3. Auto-post FB. Branch on (fb_items, token) so the message
+    # is accurate — the original conflated the two cases and
+    # produced a misleading "META_PAGE_TOKEN not set" message
+    # even when the token was set but the generated file had no
+    # FB items. Pin in test_run_daily_error_paths.py.
+    if fb_items:
+        if env.get("META_PAGE_TOKEN"):
+            post_fn(fb_items[0]["body"])
+        else:
+            print("AUTO-POST: skipped (META_PAGE_TOKEN not set — items queued for manual posting)")
     else:
-        print("AUTO-POST: skipped (META_PAGE_TOKEN not set — items queued for manual posting)")
+        print("AUTO-POST: skipped (no FB items in generated file — items queued for manual posting)")
 
     # 4. Build ad campaign (always DRY-RUN/paused — safe)
     ads_fn()
