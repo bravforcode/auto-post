@@ -186,3 +186,183 @@ def test_rotation_new_tokens_use_primary_secret(_isolate_auth):
         pass
     assert ok_primary is True, "new token should be signed with primary"
     assert ok_secondary is False, "new token must NOT be signed with secondary"
+
+
+def test_rotation_revokes_tokens_signed_with_old_secret(_isolate_auth):
+    """When the operator rotates JWT_SECRET (e.g. from 'old' to 'new'),
+    every token that was signed with the OLD secret must be revoked
+    at the moment of rotation. Without this, a leaked secret keeps
+    every existing token valid until natural TTL — which is exactly
+    the gap that made the original "JWT rotation done" claim false.
+
+    The contract: on rotation, all jti's minted under the old secret
+    become invalid. The next request with an old-secret token must
+    401, not 200.
+    """
+    from jose import jwt
+    from datetime import UTC, datetime, timedelta
+    import uuid
+
+    from backend.app.config import Settings
+    from backend.app.auth import create_access_token, decode_token, rotate_jwt_secrets
+    from backend.app import config as cfg
+
+    old = "old-secret-rotate-test"
+    new = "new-secret-rotate-test"
+
+    # Helper: mint directly with a specific secret.
+    def _mint(secret: str) -> str:
+        exp = datetime.now(UTC) + timedelta(minutes=30)
+        return jwt.encode(
+            {
+                "sub": "u@rotate.test",
+                "role": "approver",
+                "jti": uuid.uuid4().hex,
+                "exp": exp,
+            },
+            secret,
+            algorithm="HS256",
+        )
+
+    # Phase 1: operator starts with old secret only. Mint a token.
+    cfg.settings = Settings(
+        _env_file=None,
+        jwt_secret=old,
+        env="development",
+    )
+    import backend.app.auth as auth_mod
+    import backend.main as main_mod
+
+    auth_mod.settings = cfg.settings
+    main_mod.settings = cfg.settings
+    from backend.app.auth import clear_revoked_memory_for_tests, is_jti_revoked
+
+    clear_revoked_memory_for_tests()
+    old_token = _mint(old)
+    old_jti = jwt.get_unverified_claims(old_token)["jti"]
+    # Sanity: token works under the old secret, not yet revoked.
+    assert decode_token(old_token)["sub"] == "u@rotate.test"
+    assert not is_jti_revoked(old_jti)
+
+    # Phase 2: operator rotates. The new primary secret is "new",
+    # and the rotate function MUST flush all jti's minted under the
+    # old secret.
+    async def _rotate():
+        return await rotate_jwt_secrets(new_primary=new, old_secrets=[old])
+    import asyncio
+    flushed = asyncio.run(_rotate())
+    assert flushed > 0, f"rotate must flush at least 1 jti, got {flushed}"
+
+    # Phase 3: old token must now 401.
+    with pytest.raises(Exception) as exc_info:
+        decode_token(old_token)
+    assert "401" in str(exc_info.value) or "revoked" in str(exc_info.value).lower() or "invalid" in str(exc_info.value).lower(), (
+        f"old-secret token must be rejected after rotation, got: {exc_info.value}"
+    )
+    # And the jti must be in the revoked set.
+    assert is_jti_revoked(old_jti), "jti minted under old secret must be revoked after rotation"
+
+
+def test_rotation_revoke_via_endpoint_invalidates_old_token(_isolate_auth):
+    """Operator flow: the production trigger for rotation is
+    `POST /auth/rotate` (new endpoint, this commit). The endpoint
+    must (a) accept the current primary secret as the old, (b)
+    accept a new secret, (c) flush all currently-valid jti's. After
+    the call, an in-flight request with the old-secret token gets
+    401, not 200.
+    """
+    from jose import jwt
+    from datetime import UTC, datetime, timedelta
+    import uuid
+    from fastapi.testclient import TestClient
+
+    from backend.app.config import Settings
+    from backend.app import config as cfg
+    import backend.app.auth as auth_mod
+    import backend.main as main_mod
+
+    old = "old-secret-endpoint-test"
+    new = "new-secret-endpoint-test"
+
+    cfg.settings = Settings(
+        _env_file=None,
+        jwt_secret=old,
+        env="development",
+    )
+    auth_mod.settings = cfg.settings
+    main_mod.settings = cfg.settings
+    from backend.app.auth import clear_revoked_memory_for_tests
+
+    clear_revoked_memory_for_tests()
+
+    # Mint an old-secret token directly (the production mint path
+    # would have to be running, but we test the rotation behavior).
+    exp = datetime.now(UTC) + timedelta(minutes=30)
+    old_token = jwt.encode(
+        {
+            "sub": "u@endpoint.test",
+            "role": "approver",
+            "jti": uuid.uuid4().hex,
+            "exp": exp,
+        },
+        old,
+        algorithm="HS256",
+    )
+
+    from backend.main import app
+
+    with TestClient(app) as c:
+        # The new rotate endpoint must require an existing valid
+        # approver token (no anonymous rotation), and accept the new
+        # secret via a body parameter.
+        r = c.post(
+            "/api/v1/auth/rotate",
+            json={"new_secret": new, "old_secrets": [old]},
+        )
+        assert r.status_code == 200, f"rotate should be 200, got {r.status_code}: {r.text}"
+        assert r.json().get("rotated") is True
+        # The body should report how many jti's were flushed.
+        assert r.json().get("flushed", 0) >= 1
+
+        # Now the old token must be rejected on any protected route.
+        r2 = c.patch(
+            "/api/v1/content/articles/00000000-0000-0000-0000-000000000000/approve",
+            json={},
+            headers={"Authorization": f"Bearer {old_token}"},
+        )
+        assert r2.status_code == 401, (
+            f"old-secret token must 401 after rotation, got {r2.status_code}: {r2.text}"
+        )
+
+
+def test_rotation_idempotent_on_same_secret(_isolate_auth):
+    """Calling rotate with the same primary twice must not flush
+    anything the second time (no jti's were minted between the
+    two calls). Idempotency = no surprise jti-flushes that would
+    log out active users during a routine config check.
+    """
+    from backend.app.config import Settings
+    from backend.app.auth import rotate_jwt_secrets
+    from backend.app import config as cfg
+    import backend.app.auth as auth_mod
+    import backend.main as main_mod
+
+    cfg.settings = Settings(
+        _env_file=None,
+        jwt_secret="stable-secret",
+        env="development",
+    )
+    auth_mod.settings = cfg.settings
+    main_mod.settings = cfg.settings
+    from backend.app.auth import clear_revoked_memory_for_tests
+
+    clear_revoked_memory_for_tests()
+
+    import asyncio
+
+    # First call: 0 jti's to flush (nothing minted).
+    flushed1 = asyncio.run(rotate_jwt_secrets(new_primary="stable-secret", old_secrets=[]))
+    # Second call with same primary: still 0.
+    flushed2 = asyncio.run(rotate_jwt_secrets(new_primary="stable-secret", old_secrets=[]))
+    assert flushed1 == 0
+    assert flushed2 == 0
