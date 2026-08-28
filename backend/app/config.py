@@ -7,7 +7,9 @@ bridge below feeds them from the unified META_*/LINE_* env fields WITHOUT
 touching agent files (spec §6 does not list social agents as modified).
 """
 import os
+from typing import Any
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -85,8 +87,34 @@ class Settings(BaseSettings):
     youtube_category_id: str = "22"  # People & Blogs
 
     # --- Auth (JWT) ---
+    # Resolve order: env JWT_SECRET, then file at $JWT_SECRET_FILE
+    # (Docker secrets / k8s projected volumes). The file-based path is
+    # set by docker-compose.prod.yml so a single env var is enough to
+    # wire it up — no shell pipe required.
     jwt_secret: str = ""  # empty + development => open mode (local dev only)
     jwt_algorithm: str = "HS256"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _load_jwt_secret_from_file(cls, data: Any) -> Any:
+        """If JWT_SECRET is unset but JWT_SECRET_FILE points to a readable
+        file, load the secret from the file. Used by the production
+        compose overlay (secrets mount → /run/secrets/jwt_secret) and
+        by k8s projected volumes that surface secrets as files.
+        """
+        if isinstance(data, dict):
+            if not data.get("jwt_secret") and data.get("jwt_secret_file"):
+                try:
+                    with open(data["jwt_secret_file"], encoding="utf-8") as fh:
+                        data["jwt_secret"] = fh.read().strip()
+                except OSError:
+                    # Caller wanted file-based secret but couldn't read
+                    # it — leave jwt_secret empty; main.py's production
+                    # boot guard will refuse to start the app.
+                    pass
+        return data
+
+    jwt_secret_file: str = ""  # path to file containing jwt_secret
     access_token_expire_minutes: int = 60 * 12
 
     # --- Security: CORS + CSRF ---
