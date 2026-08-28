@@ -47,38 +47,34 @@ TABLES_WITH_TENANT = [
 
 
 def upgrade() -> None:
-    op.add_column(
-        "users",
-        sa.Column("tenant_id", sa.String(length=64), nullable=True),
-    )
-    op.create_index(
-        "ix_users_tenant_id", "users", ["tenant_id"], unique=False
-    )
+    # The users table's tenant_id column is also defined on the SQLAlchemy
+    # model (User.tenant_id). If the DB was bootstrapped via
+    # scripts/init_schema.py the column may already exist; IF NOT EXISTS
+    # makes the migration idempotent so re-runs are safe.
+    op.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64)")
+    op.execute("CREATE INDEX IF NOT EXISTS ix_users_tenant_id ON users (tenant_id)")
 
     for tbl in TABLES_WITH_TENANT:
-        op.add_column(
-            tbl,
-            sa.Column("tenant_id", sa.String(length=64), nullable=True),
+        op.execute(
+            f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS tenant_id VARCHAR(64)"
         )
-        op.create_index(
-            f"ix_{tbl}_tenant_id", tbl, ["tenant_id"], unique=False
+        op.execute(
+            f"CREATE INDEX IF NOT EXISTS ix_{tbl}_tenant_id ON {tbl} (tenant_id)"
         )
 
     # Audit log: tenant_id is in the hot path for "show me all
     # approve events in my tenant this week". Composite index speeds
     # that up without a second read.
-    op.create_index(
-        "ix_approval_audit_log_tenant_created",
-        "approval_audit_log",
-        ["tenant_id", "created_at"],
-        unique=False,
+    op.execute(
+        "CREATE INDEX IF NOT EXISTS ix_approval_audit_log_tenant_created "
+        "ON approval_audit_log (tenant_id, created_at)"
     )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_approval_audit_log_tenant_created", table_name="approval_audit_log")
+    op.execute("DROP INDEX IF EXISTS ix_approval_audit_log_tenant_created")
     for tbl in reversed(TABLES_WITH_TENANT):
-        op.drop_index(f"ix_{tbl}_tenant_id", table_name=tbl)
-        op.drop_column(tbl, "tenant_id")
-    op.drop_index("ix_users_tenant_id", table_name="users")
-    op.drop_column("users", "tenant_id")
+        op.execute(f"DROP INDEX IF EXISTS ix_{tbl}_tenant_id")
+        op.execute(f"ALTER TABLE {tbl} DROP COLUMN IF EXISTS tenant_id")
+    op.execute("DROP INDEX IF EXISTS ix_users_tenant_id")
+    op.execute("ALTER TABLE users DROP COLUMN IF EXISTS tenant_id")

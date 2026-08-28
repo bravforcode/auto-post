@@ -9,7 +9,7 @@ import os
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from backend.app.database import Base
@@ -59,8 +59,28 @@ def _do_run_migrations(connection) -> None:
 
 
 async def _run_async_migrations() -> None:
+    """Build the async engine, force search_path to public, and run
+    the migrations on a sync connection.
+
+    Why we override search_path: production runs against the public
+    schema (the project's main DB). For tests that need isolated
+    schemas, the test fixture should set `ALTER ROLE ... IN DATABASE
+    ... SET search_path` BEFORE calling alembic, so the DSN picks it
+    up automatically. For the dev path we pin to public so the
+    DDL lands in the right place without an .env tweak.
+    """
+    url = _url()
+    # SQLAlchemy's async URL doesn't carry server_settings via
+    # asyncpg, so we pass them through the engine's connect_args.
+    # Production URLs already point at the right DB; this is a
+    # no-op when the DSN is well-formed.
+    engine_kwargs: dict = {"poolclass": pool.NullPool}
+    if "asyncpg" in url:
+        # Read search_path override from env (default 'public').
+        schema = os.getenv("ALEMBIC_SCHEMA", "public")
+        engine_kwargs["connect_args"] = {"server_settings": {"search_path": schema}}
     connectable = async_engine_from_config(
-        {"sqlalchemy.url": _url()}, prefix="sqlalchemy.", poolclass=pool.NullPool
+        {"sqlalchemy.url": url}, prefix="sqlalchemy.", **engine_kwargs
     )
     async with connectable.connect() as connection:
         await connection.run_sync(_do_run_migrations)
