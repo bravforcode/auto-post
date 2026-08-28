@@ -153,6 +153,14 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
                 raise
 
             # ── Persist Draft Article ────────────────────────────────────────
+            # Stamp the article's tenant_id from the worker binding when
+            # scoping is on. Without this, a freshly-generated article is
+            # visible to every other tenant's worker (the worker checks
+            # the keyword's tenant on the way in, but the resulting row
+            # itself wouldn't carry the claim). Keep the existing
+            # scope_insert path for callers that go through the API and
+            # arrive with a Principal — this branch is the system/worker
+            # side and uses the worker binding.
             article = ContentArticle(
                 site=kw.site,
                 slug=article_data["slug"],
@@ -173,6 +181,12 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
                 generation_model="auto",
                 generation_tokens=article_data.get("generation_tokens"),
             )
+            # Inherit the keyword's tenant if any, else fall back to
+            # the worker binding. The keyword may be un-tenanted (NULL)
+            # when ENABLE_TENANT_SCOPING is off — leave it that way.
+            from backend.app.config import settings as _s
+            if article.tenant_id is None and _s.default_tenant_id:
+                article.tenant_id = _s.default_tenant_id
             db.add(article)
             await db.flush()
 
@@ -195,6 +209,10 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
                 "article_id": str(article.id),
                 "title": article.title,
                 "word_count": article.word_count,
+                # Surface the tenant for downstream observability (and
+                # so callers can confirm what they got back when the
+                # worker is bound to a non-default tenant).
+                "tenant_id": getattr(article, "tenant_id", None),
             }
     finally:
         # Release the lock only if we still own it — atomic Lua compare-and-delete

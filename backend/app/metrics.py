@@ -158,6 +158,16 @@ class _Registry:
             "db_rows",
             "Approximate row count per table.",
         )
+        self.ai_cost_usd_total = Counter(
+            "ai_cost_usd_total",
+            "Cumulative USD billed to OpenAI/Anthropic per model per tenant. "
+            "Use the rate of this counter to compute daily burn rate.",
+        )
+        self.ai_cost_usd_total = Counter(
+            "ai_cost_usd_total",
+            "AI spend in USD, labelled by model and tenant. Used to plot "
+            "daily burn rate and trigger the daily-cap guard.",
+        )
 
     def render(self) -> str:
         """Emit all metrics in OpenMetrics text format."""
@@ -169,6 +179,7 @@ class _Registry:
             self.csrf_rejected_total.render(),
             self.app_start_time.render(),
             self.db_rows.render(),
+            self.ai_cost_usd_total.render(),
         ]
         return "\n".join(parts) + "\n"
 
@@ -176,6 +187,20 @@ class _Registry:
 # Module-level singleton — import as `from backend.app.metrics import metrics`.
 metrics = _Registry()
 metrics.app_start_time.set(time.time())
+
+
+# Module-level aliases for callers that do `from backend.app import metrics`
+# and expect to read the counter directly (e.g. tests that snapshot
+# `metrics.ai_cost_usd_total`). Both spellings reach the same Counter
+# object so the counter values stay consistent.
+http_requests_total = metrics.http_requests_total
+http_request_duration_seconds = metrics.http_request_duration_seconds
+publish_tasks_total = metrics.publish_tasks_total
+rate_limited_total = metrics.rate_limited_total
+csrf_rejected_total = metrics.csrf_rejected_total
+app_start_time = metrics.app_start_time
+db_rows = metrics.db_rows
+ai_cost_usd_total = metrics.ai_cost_usd_total
 
 
 # ---------------------------------------------------------------------------
