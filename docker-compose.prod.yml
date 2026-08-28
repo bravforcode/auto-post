@@ -1,0 +1,127 @@
+# Auto-Post production overlay — single-host, no public ports
+# Applied on top of docker-compose.yml via:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Differences from the dev stack:
+# - Backend image is built from ./backend/Dockerfile (no dev tools,
+#   non-root user, healthcheck).
+# - Postgres + Redis bind to 127.0.0.1 only (no public ports). The
+#   orchestrator talks to them over the compose network.
+# - A celery worker is added (the dev compose starts services but
+#   leaves the worker invocation to start.ps1).
+# - A celery beat is added for the audit-retention cron.
+# - A reverse proxy (nginx) sits in front of the FastAPI app to
+#   terminate TLS and route /api to uvicorn.
+
+services:
+  postgres:
+    # Override the dev entrypoint to bind localhost only.
+    ports: !reset
+      - "127.0.0.1:5432:5432"
+    restart: always
+    environment:
+      POSTGRES_USER: auto_post
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_DB: auto_post
+    secrets:
+      - postgres_password
+
+  redis:
+    ports: !reset
+      - "127.0.0.1:6379:6379"
+    restart: always
+    command: ["redis-server", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql+asyncpg://auto_post:${POSTGRES_PASSWORD}@postgres:5432/auto_post
+      CELERY_BROKER_URL: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/0
+      ENV: production
+      # JWT_SECRET MUST be set in production; main.py refuses to boot
+      # without it (see backend/main.py:lifespan).
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+    secrets:
+      - jwt_secret
+      - postgres_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: always
+    # No public ports — nginx reaches the API over the compose network.
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  worker:
+    # Celery worker that drains the queue. Same image as the API, but
+    # runs a different command.
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment: &worker_env
+      DATABASE_URL: postgresql+asyncpg://auto_post:${POSTGRES_PASSWORD}@postgres:5432/auto_post
+      CELERY_BROKER_URL: redis://redis:6379/1
+      REDIS_URL: redis://redis:6379/0
+      ENV: production
+      JWT_SECRET_FILE: /run/secrets/jwt_secret
+    secrets:
+      - jwt_secret
+      - postgres_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["celery", "-A", "backend.app.tasks.celery_app", "worker", "--pool=solo", "--loglevel=info"]
+    restart: always
+
+  beat:
+    # Celery beat scheduler. Runs the audit-retention cron at 03:00
+    # Asia/Bangkok, plus any future scheduled jobs.
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    environment: *worker_env
+    secrets:
+      - jwt_secret
+      - postgres_password
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["celery", "-A", "backend.app.tasks.celery_app", "beat", "--loglevel=info"]
+    restart: always
+
+  nginx:
+    # Public-facing TLS terminator. Reaches the API over the
+    # compose network. Mount /etc/letsencrypt for the certs; Caddy
+    # would also work.
+    image: nginx:1.27-alpine
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "443:443"
+      - "80:80"
+    volumes:
+      - ./scripts/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    restart: always
+
+secrets:
+  postgres_password:
+    file: ./secrets/postgres_password.txt
+  jwt_secret:
+    file: ./secrets/jwt_secret.txt
