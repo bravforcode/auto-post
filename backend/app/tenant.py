@@ -35,9 +35,40 @@ def is_enabled() -> bool:
 
     Reads settings at call time (not import time) so tests can flip the
     flag without reloading the module.
+
+    When the feature is on but the app is in open-dev mode (no JWT_SECRET,
+    ENV=development) every Principal has tenant_id=None, so the helpers
+    become silent no-ops. We log a one-time warning at first call so a
+    misconfigured prod deployment that flips the flag in open mode is
+    loud about it instead of quietly leaking rows.
     """
     from backend.app.config import settings as _settings
-    return bool(getattr(_settings, "enable_tenant_scoping", False))
+    enabled = bool(getattr(_settings, "enable_tenant_scoping", False))
+    if enabled and not _settings.jwt_secret and _settings.env == "development":
+        _warn_open_dev_noop()
+    return enabled
+
+
+_warned_open_dev = False
+
+
+def _warn_open_dev_noop() -> None:
+    """Loud, one-time warning when the tenant flag is on but the app is
+    in open-dev auth mode. In this combination every Principal has
+    tenant_id=None and queries are unfiltered — which is fine for a
+    local single-tenant dev box, but a prod misconfiguration would
+    leak rows silently. We refuse to be silent about it."""
+    global _warned_open_dev
+    if _warned_open_dev:
+        return
+    _warned_open_dev = True
+    print(
+        "[tenant] WARNING: ENABLE_TENANT_SCOPING=true but JWT_SECRET is "
+        "empty (open-dev mode). Every request will bypass the tenant filter "
+        "because the implicit Principal has tenant_id=None. Set JWT_SECRET "
+        "before enabling this flag in any non-dev environment.",
+        flush=True,
+    )
 
 
 def scoped_query(db: AsyncSession, user: Principal, stmt: Select) -> Select:
