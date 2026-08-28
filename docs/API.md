@@ -1,10 +1,10 @@
 # Auto-Post API Reference
 
-> Generated from `docs/openapi.json` (FastAPI `app.openapi()`) on 2026-08-26 by `scripts/export_openapi.py`. Do not edit by hand — regenerate instead.
+> Generated from `docs/openapi.json` (FastAPI `app.openapi()`) on 2026-08-28 by `scripts/export_openapi.py`. Do not edit by hand — regenerate instead.
 
 - **Title:** Auto-Post API  
 - **Version:** 1.0.0-standalone  
-- **Paths:** 24
+- **Paths:** 26
 
 ## Authentication
 
@@ -32,7 +32,9 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 | Method | Path | Auth | Request body | Success codes | Response schema |
 |---|---|---|---|---|---|
 | `POST` | `/api/v1/auth/token` | public | `TokenRequest` | 200, 422 | `HTTPValidationError` |
+| `POST` | `/api/v1/csrf` | public | `—` | 200 | `—` |
 | `GET` | `/healthz` | public | `—` | 200 | `—` |
+| `GET` | `/metrics` | public | `—` | 200 | `—` |
 
 ## Content Engine
 
@@ -61,7 +63,7 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 | `POST` | `/api/v1/content/publish` | role: approver | `PublishRequest` | 202, 422 | `HTTPValidationError` |
 | `GET` | `/api/v1/content/revenue` | public | `—` | 200, 422 | `RevenueSnapshotList` |
 | `POST` | `/api/v1/content/schedule` | role: approver | `ScheduleRequest` | 202, 422 | `HTTPValidationError` |
-| `GET` | `/api/v1/content/stats` | public | `—` | 200 | `—` |
+| `GET` | `/api/v1/content/stats` | public | `—` | 200, 422 | `HTTPValidationError` |
 
 ## Social Posts
 

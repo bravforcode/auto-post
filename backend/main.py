@@ -12,7 +12,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -186,7 +186,7 @@ async def healthz() -> dict:
 
 
 @app.get("/metrics")
-async def metrics_endpoint() -> "Response":  # type: ignore[name-defined]
+async def metrics_endpoint() -> Response:
     """Prometheus-compatible metrics exposition.
 
     Auto-scraped by Prometheus / VictoriaMetrics / Datadog Agent. Output

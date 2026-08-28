@@ -38,7 +38,7 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^(pending|draft|review|approved|published|archived|failed)$"
+                  "pattern": "^(pending|processing|completed|failed)$"
                 },
                 {
                   "type": "null"
@@ -85,6 +85,22 @@
               "minimum": 0,
               "default": 0,
               "title": "Offset"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
             }
           }
         ],
@@ -1370,17 +1386,45 @@
           "content_engine"
         ],
         "summary": "Get Stats",
-        "description": "Unified stats endpoint.\n\nNOTE: queries run SEQUENTIALLY on purpose \u2014 SQLAlchemy AsyncSession forbids\nconcurrent operations; the previous asyncio.gather over 9 db.scalar() calls\nrisks InvalidRequestError (\"session is provisioning a new connection\").",
+        "description": "Unified stats endpoint.\n\nTenant scoping only kicks in when the caller is authenticated AND\nENABLE_TENANT_SCOPING is set. Anonymous callers in open-dev mode\nsee the unfiltered aggregate (this is what the dashboard showed\npre-multi-tenancy; the regression is intentional).\n\nNOTE: queries run SEQUENTIALLY on purpose \u2014 SQLAlchemy AsyncSession forbids\nconcurrent operations; the previous asyncio.gather over 9 db.scalar() calls\nrisks InvalidRequestError (\"session is provisioning a new connection\").",
         "operationId": "get_stats_api_v1_content_stats_get",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
                   "type": "object",
+                  "additionalProperties": true,
                   "title": "Response Get Stats Api V1 Content Stats Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -2092,6 +2136,23 @@
         }
       }
     },
+    "/metrics": {
+      "get": {
+        "summary": "Metrics Endpoint",
+        "description": "Prometheus-compatible metrics exposition.\n\nAuto-scraped by Prometheus / VictoriaMetrics / Datadog Agent. Output\nis OpenMetrics text format (compatible with all scrapers). Endpoint\nis intentionally unauthenticated \u2014 metrics are non-sensitive and\nPrometheus doesn't carry Bearer tokens. Restrict via network policy\nor add a CORS allow-list if exposed to the public internet.",
+        "operationId": "metrics_endpoint_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/auth/token": {
       "post": {
         "summary": "Issue Token",
@@ -2126,6 +2187,27 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/csrf": {
+      "post": {
+        "summary": "Csrf Token",
+        "description": "Mint a CSRF token bound to the requesting origin.\n\nThe token is opaque to the client; the binding happens during\nverification (HMAC of token+origin). The frontend stores this in\nlocalStorage and echoes it as X-CSRF-Token on every state-changing\nrequest when CSRF is enabled.",
+        "operationId": "csrf_token_api_v1_csrf_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Csrf Token Api V1 Csrf Post"
                 }
               }
             }
