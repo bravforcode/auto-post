@@ -133,12 +133,17 @@ python automation\trend_scout.py --region TH
 
 **Symptom:** `python automation/meta_poster.py --ads --live` exits 2 with
 `REFUSED: --live requires --yes or META_POSTER_CONFIRM_LIVE=1.`
-Same shape for `clip_poster.py --live` (env: `CLIP_POSTER_CONFIRM_LIVE=1`).
+Same shape for:
 
-**Cause:** The confirm gate added in commit `1c27972` requires either
-`--yes` on the CLI or the matching env var. This is intentional: `--live`
-spends real money (Meta ads) or calls IG/FB (clip_poster). A typo on a
-cron job should fail closed, not launch an unintended campaign.
+- `clip_poster.py --live` (env: `CLIP_POSTER_CONFIRM_LIVE=1`)
+- `youtube_pipeline.py --publish` (env: `YOUTUBE_PIPELINE_CONFIRM_LIVE=1`)
+
+**Cause:** The confirm gates added in commits `1c27972` and `2d4e4c2`
+require either `--yes` on the CLI or the matching env var. This is
+intentional: `--live` / `--publish` spend real money (Meta ads), call
+IG/FB (clip_poster), or upload a public YouTube video
+(youtube_pipeline). A typo on a cron job should fail closed, not
+launch an unintended campaign or ship a half-edited clip.
 
 **Fix (one-time human confirmation):**
 
@@ -146,6 +151,7 @@ cron job should fail closed, not launch an unintended campaign.
 # In a watched terminal — the user must type --yes themselves
 python automation\meta_poster.py --ads --live --yes
 python automation\clip_poster.py --live --yes
+python automation\youtube_pipeline.py --enqueue --auto-approve --publish --yes
 ```
 
 **Fix (CI / scheduled task — env var is fine):**
@@ -154,12 +160,58 @@ python automation\clip_poster.py --live --yes
 # In the CI secret or the scheduled task's env block:
 $env:META_POSTER_CONFIRM_LIVE = "1"
 $env:CLIP_POSTER_CONFIRM_LIVE = "1"
+$env:YOUTUBE_PIPELINE_CONFIRM_LIVE = "1"
 ```
 
 If you do NOT set the env var and DO pass `--yes`, the script still
 runs (the flag wins over absence of the env). This is by design so a
 human running the script by hand can confirm ad-hoc without changing
 the env. The env is for non-interactive (CI / cron) automation only.
+
+---
+
+## 7a. When to use `scripts/init_schema.py` vs `alembic upgrade head`
+
+**Symptom:** Confusion about whether to run `init_schema.py` for a
+fresh DB or just `alembic upgrade head`.
+
+**Rule of thumb:**
+
+- **New deployment (empty DB):** `alembic upgrade head` is enough.
+  Migrations 0001..0008 ship explicit DDL that runs in both sync
+  and async env (commit `4ccd85b` made 0001 async-safe). You do not
+  need `init_schema.py` for a clean install.
+- **Tests / dev bootstrap on a non-prod DSN (e.g. sqlite file or
+  ephemeral postgres):** `init_schema.py` is still useful because
+  it bypasses alembic's transactional DDL quirks and applies the
+  model definitions directly. It is idempotent (re-runs are
+  no-ops).
+- **Reconciling a half-migrated DB** (alembic stamped head but
+  indexes missing, e.g. the 0007/0008 split): run `alembic upgrade
+  head` again. 0008 is idempotent and creates only the missing
+  indexes.
+
+**Don't** mix the two paths for the same DSN — alembic tracks
+applied revisions in `alembic_version`, so the second
+`init_schema.py` run on a previously-alembic-managed DB will see a
+"current revision" stamp but a schema created by the wrong path.
+The result is usually a clean schema but a confused operator.
+
+If you do need to bootstrap a fresh dev DB, the recommended
+sequence is:
+
+```bash
+# 1. Create the database (manually or via the docker-compose service).
+# 2. Apply the migrations.
+DATABASE_URL=... alembic upgrade head
+# 3. (Optional) re-run init_schema.py to confirm idempotency.
+DATABASE_URL=... python scripts/init_schema.py
+```
+
+If `init_schema.py` errors after a successful `alembic upgrade`,
+the schema is correct — the error is reporting that CREATE TABLE
+can't run because the table already exists. That is the intended
+behaviour.
 
 ---
 
