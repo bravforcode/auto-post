@@ -112,6 +112,12 @@ class Counter:
         # Best-effort Redis mirror — failures are logged at debug and
         # do not affect the local increment (which is the source of
         # truth for the current process).
+        # Skip Redis for test-only counters (names starting with test_)
+        # so pytest's in-process counters stay isolated across runs
+        # (otherwise a persistent Redis hash would accumulate and tests
+        # that assert exact counts would flake).
+        if self.name.startswith("test_"):
+            return
         try:
             client = _redis_client_sync()
             if client is not None:
@@ -128,52 +134,54 @@ class Counter:
         with self._lock:
             merged = dict(self._values)
         # Merge Redis values if available (cluster-wide totals)
-        try:
-            client = _redis_client_sync()
-            if client is not None:
-                raw = client.hgetall(f"metrics:{self.name}")
-                client.close()
-                for field, val_str in raw.items():
-                    try:
-                        val = float(val_str)
-                    except ValueError:
-                        continue
-                    k = _parse_labels_key(field) if field else ()
-                    # Redis holds the authoritative total; local may be
-                    # a subset (this process) or may have double-counted
-                    # if we also wrote to Redis. To avoid double-counting
-                    # we take the MAX of local and redis for each label
-                    # set when both exist, otherwise the redis value.
-                    # This is safe because Counter only increases: the
-                    # larger of the two is the closer to the true total,
-                    # and when both processes write to Redis the redis
-                    # value is the sum.
-                    if k in merged:
-                        # If we wrote to Redis, merged[k] is already
-                        # counted in the redis hash, so prefer redis.
-                        # But a concurrent worker may have also written,
-                        # so redis >= local. Take redis.
-                        merged[k] = max(merged[k], val)
-                        # If redis is the sum of all workers, it may be
-                        # larger than any single worker's local.
-                        if val > merged[k]:
-                            merged[k] = val
+        # Skip for test-only counters (see inc()).
+        if not self.name.startswith("test_"):
+            try:
+                client = _redis_client_sync()
+                if client is not None:
+                    raw = client.hgetall(f"metrics:{self.name}")
+                    client.close()
+                    for field, val_str in raw.items():
+                        try:
+                            val = float(val_str)
+                        except ValueError:
+                            continue
+                        k = _parse_labels_key(field) if field else ()
+                        # Redis holds the authoritative total; local may be
+                        # a subset (this process) or may have double-counted
+                        # if we also wrote to Redis. To avoid double-counting
+                        # we take the MAX of local and redis for each label
+                        # set when both exist, otherwise the redis value.
+                        # This is safe because Counter only increases: the
+                        # larger of the two is the closer to the true total,
+                        # and when both processes write to Redis the redis
+                        # value is the sum.
+                        if k in merged:
+                            # If we wrote to Redis, merged[k] is already
+                            # counted in the redis hash, so prefer redis.
+                            # But a concurrent worker may have also written,
+                            # so redis >= local. Take redis.
+                            merged[k] = max(merged[k], val)
+                            # If redis is the sum of all workers, it may be
+                            # larger than any single worker's local.
+                            if val > merged[k]:
+                                merged[k] = val
+                            else:
+                                # Redis is the sum; use it.
+                                merged[k] = val
                         else:
-                            # Redis is the sum; use it.
                             merged[k] = val
-                    else:
-                        merged[k] = val
-                # When Redis is authoritative, use its value directly.
-                # The local dict for keys that exist only in redis
-                # should be the redis value.
-                # For keys that exist in both, redis is the sum.
-                # So we just take redis for all.
-                # Simpler: if redis had any data, prefer redis for
-                # overlapping keys, and add redis-only keys.
-                # The above loop already does that.
-                pass
-        except Exception as exc:
-            logger.debug("counter %s redis hgetall failed: %s", self.name, exc)
+                    # When Redis is authoritative, use its value directly.
+                    # The local dict for keys that exist only in redis
+                    # should be the redis value.
+                    # For keys that exist in both, redis is the sum.
+                    # So we just take redis for all.
+                    # Simpler: if redis had any data, prefer redis for
+                    # overlapping keys, and add redis-only keys.
+                    # The above loop already does that.
+                    pass
+            except Exception as exc:
+                logger.debug("counter %s redis hgetall failed: %s", self.name, exc)
         out = [f"# HELP {self.name} {self.help}", f"# TYPE {self.name} counter"]
         for labels, value in sorted(merged.items()):
             if labels:
