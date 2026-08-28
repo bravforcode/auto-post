@@ -79,10 +79,26 @@ async def lifespan(app: FastAPI):
 
     # (table, column, DDL type) — columns added post-extraction; create_all
     # never alters existing tables, so we ALTER when missing.
+    # tenant_id was added in 0007_tenant_id; keep the startup path
+    # idempotent for test DBs that were stamped before that migration
+    # or for sqlite files created via create_all before the column
+    # existed.
     _MISSING_COLUMNS = [
         ("content_articles", "scheduled_at", "DATETIME"),
         ("reels_queue", "tiktok_publish_id", "VARCHAR(100)"),
         ("reels_queue", "youtube_video_id", "VARCHAR(100)"),
+        ("content_keywords", "tenant_id", "VARCHAR(64)"),
+        ("content_articles", "tenant_id", "VARCHAR(64)"),
+        ("affiliate_programs", "tenant_id", "VARCHAR(64)"),
+        ("affiliate_clicks", "tenant_id", "VARCHAR(64)"),
+        ("revenue_snapshots", "tenant_id", "VARCHAR(64)"),
+        ("social_posts", "tenant_id", "VARCHAR(64)"),
+        ("reels_queue", "tenant_id", "VARCHAR(64)"),
+        ("approval_audit_log", "tenant_id", "VARCHAR(64)"),
+        ("embedding_cache", "tenant_id", "VARCHAR(64)"),
+        ("opportunities", "tenant_id", "VARCHAR(64)"),
+        ("users", "tenant_id", "VARCHAR(64)"),
+        ("users", "role", "VARCHAR(20)"),
     ]
     async with engine.begin() as conn:
         for table in _STARTUP_TABLES:
@@ -317,6 +333,66 @@ async def issue_token(request: Request, payload: TokenRequest) -> dict:
     if settings.env != "development":
         raise HTTPException(status_code=403, detail="token issuance disabled outside development")
     return {"access_token": create_access_token(payload.email, payload.role), "role": payload.role}
+
+
+@app.post("/api/v1/auth/revoke")
+@app.post("/api/v1/auth/logout")
+async def revoke_token(request: Request) -> dict:
+    """Revoke the Bearer token that the caller is currently using.
+
+    The revoked jti is stored in Redis with a TTL equal to the token's
+    remaining lifetime, so a leaked token cannot be reused until it
+    naturally expires. Falls back to an in-memory set when Redis is
+    unavailable (single-process dev / test). The endpoint itself
+    requires a valid (not yet revoked) Bearer token — anonymous
+    callers cannot revoke arbitrary JTIs.
+
+    Returns {"revoked": true, "jti": "..."} on success.
+    Idempotent: revoking an already-revoked token is still 200.
+    """
+    auth = request.headers.get("authorization") or request.headers.get("Authorization")
+    if not auth or not auth.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="missing Bearer token")
+    raw = auth.split(" ", 1)[1].strip()
+    # Decode without failing on revocation (we want to revoke even if
+    # the revocation table already contains it) but verify signature.
+    from jose import jwt as _jwt
+    from backend.app.auth import is_jti_revoked, revoke_jti, _jwt_secrets
+
+    # Verify signature against the current rotation list
+    claims = None
+    last_exc = None
+    secrets = _jwt_secrets()
+    if not secrets:
+        raise HTTPException(status_code=503, detail="auth disabled in open mode")
+    for sec in secrets:
+        try:
+            claims = _jwt.decode(raw, sec, algorithms=[settings.jwt_algorithm])
+            break
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            continue
+    if claims is None:
+        raise HTTPException(status_code=401, detail=f"invalid token: {last_exc}")
+    jti = claims.get("jti")
+    if not jti:
+        raise HTTPException(status_code=400, detail="token has no jti")
+    # Check if already revoked — still return 200 (idempotent)
+    if await is_jti_revoked(jti):
+        return {"revoked": True, "jti": jti, "already_revoked": True}
+    exp = claims.get("exp")
+    ttl = 0
+    if exp is not None:
+        try:
+            # exp may be int timestamp or datetime
+            exp_ts = int(exp) if isinstance(exp, (int, float)) else int(exp.timestamp())  # type: ignore[union-attr]
+            ttl = max(1, exp_ts - int(__import__("time").time()))
+        except Exception:
+            ttl = settings.access_token_expire_minutes * 60
+    else:
+        ttl = settings.access_token_expire_minutes * 60
+    await revoke_jti(jti, ttl)
+    return {"revoked": True, "jti": jti}
 
 
 # --- CSRF token issuance (only meaningful when settings.csrf_enabled=true) --

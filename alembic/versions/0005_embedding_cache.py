@@ -56,5 +56,5 @@ def downgrade() -> None:
     insp = sa.inspect(bind)
     if "embedding_cache" not in insp.get_table_names():
         return
-    op.drop_index(op.f("ix_embedding_cache_text_hash"), table_name="embedding_cache")
-    op.drop_table("embedding_cache")
+    op.execute("DROP INDEX IF EXISTS ix_embedding_cache_text_hash")
+    op.execute("DROP TABLE IF EXISTS embedding_cache")

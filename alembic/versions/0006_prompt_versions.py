@@ -45,5 +45,10 @@ def downgrade() -> None:
     insp = sa.inspect(bind)
     if "prompt_versions" not in insp.get_table_names():
         return
-    op.drop_index(op.f("ix_prompt_versions_task_name"), table_name="prompt_versions")
-    op.drop_table("prompt_versions")
+    # Use IF EXISTS so downgrade is idempotent when the table was
+    # created via Base.metadata.create_all (which may have created the
+    # table without this index, causing the earlier early-return path
+    # to skip op.create_index). Without IF EXISTS the downgrade would
+    # fail with UndefinedObjectError and block `alembic downgrade base`.
+    op.execute("DROP INDEX IF EXISTS ix_prompt_versions_task_name")
+    op.execute("DROP TABLE IF EXISTS prompt_versions")

@@ -16,7 +16,44 @@ from slowapi.util import get_remote_address
 # production (gunicorn -w N) swap to ``storage_uri="redis://..."``.
 # Celery broker URL is redis://localhost:6380/1, so we use /2 to avoid
 # collision with the app's task queue.
-_storage = os.getenv("RATE_LIMIT_STORAGE_URI", "memory://")
+#
+# Resolution order:
+#   1. RATE_LIMIT_STORAGE_URI (explicit, operator can force memory://)
+#   2. REDIS_URL / CELERY_BROKER_URL (derived, uses DB 2)
+#   3. settings.redis_url (fallback, respects Settings)
+#   4. memory://
+def _resolve_storage_uri() -> str:
+    explicit = os.getenv("RATE_LIMIT_STORAGE_URI")
+    if explicit:
+        return explicit
+    # Try REDIS_URL first, then CELERY_BROKER_URL
+    for env_key in ("REDIS_URL", "CELERY_BROKER_URL"):
+        url = os.getenv(env_key)
+        if url and url.startswith("redis"):
+            # Use DB 2 for the limiter to avoid colliding with broker DB 1
+            from urllib.parse import urlparse, urlunparse
+
+            try:
+                p = urlparse(url)
+                # Keep scheme+netloc, force path /2
+                return urlunparse((p.scheme, p.netloc, "/2", "", "", ""))
+            except Exception:
+                return url
+    # Fall back to Settings.redis_url (may be the default 6379/0)
+    try:
+        from backend.app.config import settings as _s
+
+        if _s.redis_url and _s.redis_url.startswith("redis"):
+            from urllib.parse import urlparse, urlunparse
+
+            p = urlparse(_s.redis_url)
+            return urlunparse((p.scheme, p.netloc, "/2", "", "", ""))
+    except Exception:
+        pass
+    return "memory://"
+
+
+_storage = _resolve_storage_uri()
 
 limiter = Limiter(
     key_func=get_remote_address,

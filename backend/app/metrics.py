@@ -16,9 +16,71 @@ counters via the module-level `metrics` object (see below).
 """
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Redis helper for multi-worker aggregation
+# ---------------------------------------------------------------------------
+def _redis_client_sync():
+    """Return a sync Redis client if REDIS_URL is configured, else None.
+
+    The sync client is used from the Counter.inc() path, which is
+    synchronous (Celery tasks, request handlers). We create a new
+    short-lived client per call rather than caching a global sync
+    client, because the call site may be in a Celery worker and the
+    API process is a different OS process — a cached client from fork
+    would hold a stale socket. The overhead is one TCP handshake per
+    inc(), which is acceptable for the low-cardinality counters we
+    track (publish_tasks_total is a few incr/s at most).
+    """
+    try:
+        import os
+
+        from backend.app.config import settings as _s
+
+        url = os.getenv("REDIS_URL") or _s.redis_url or ""
+        if not url.startswith("redis"):
+            # Also try CELERY_BROKER_URL as a fallback — the prod
+            # compose sets CELERY_BROKER_URL=redis://redis:6379/1 but
+            # may leave REDIS_URL unset.
+            url = os.getenv("CELERY_BROKER_URL") or _s.celery_broker_url or ""
+            if not url.startswith("redis"):
+                return None
+            # Use DB 5 for metrics to avoid colliding with broker DB 1/2
+            from urllib.parse import urlparse, urlunparse
+
+            p = urlparse(url)
+            url = urlunparse((p.scheme, p.netloc, "/5", "", "", ""))
+        import redis as _redis
+
+        return _redis.Redis.from_url(url, decode_responses=True, socket_timeout=0.5)
+    except Exception as exc:  # redis not installed, bad URL, etc.
+        logger.debug("redis sync client unavailable: %s", exc)
+        return None
+
+
+def _labels_key(labels: tuple[tuple[str, str], ...]) -> str:
+    """Serialize a sorted label tuple to a stable string for use as a
+    Redis hash field. Empty labels → ''."""
+    if not labels:
+        return ""
+    return ",".join(f"{k}={v}" for k, v in labels)
+
+
+def _parse_labels_key(key: str) -> tuple[tuple[str, str], ...]:
+    if not key:
+        return ()
+    out: list[tuple[str, str]] = []
+    for part in key.split(","):
+        if "=" in part:
+            k, _, v = part.partition("=")
+            out.append((k, v))
+    return tuple(sorted(out))
 
 # ---------------------------------------------------------------------------
 # Metric primitives
@@ -28,6 +90,14 @@ class Counter:
 
     Labels are kept as a dict-of-dicts so the first `inc("a")` creates
     a {'a': 0} entry. Thread-safe via the module-level lock.
+
+    Multi-worker note: when a REDIS_URL is configured, inc() also does
+    HINCRBYFLOAT on a Redis hash `metrics:{name}` so increments from
+    Celery workers are visible to the API process's /metrics scrape.
+    render() merges the local dict with the Redis hash so the scrape
+    reflects the cluster-wide total. When Redis is unavailable the
+    counter degrades to in-memory only (single-process correctness is
+    preserved; multi-worker totals will be partial until Redis recovers).
     """
     def __init__(self, name: str, help: str) -> None:
         self.name = name
@@ -39,16 +109,78 @@ class Counter:
         key = tuple(sorted(labels.items()))
         with self._lock:
             self._values[key] = self._values.get(key, 0.0) + amount
+        # Best-effort Redis mirror — failures are logged at debug and
+        # do not affect the local increment (which is the source of
+        # truth for the current process).
+        try:
+            client = _redis_client_sync()
+            if client is not None:
+                field = _labels_key(key)
+                # Use the hash `metrics:{name}` so all label sets for
+                # this metric share one key (easy to expire/clear).
+                client.hincrbyfloat(f"metrics:{self.name}", field, amount)
+                client.close()
+        except Exception as exc:
+            logger.debug("counter %s redis hincr failed: %s", self.name, exc)
 
     def render(self) -> str:
-        out = [f"# HELP {self.name} {self.help}", f"# TYPE {self.name} counter"]
+        # Snapshot local values
         with self._lock:
-            for labels, value in sorted(self._values.items()):
-                if labels:
-                    label_str = ",".join(f'{k}="{v}"' for k, v in labels)
-                    out.append(f"{self.name}{{{label_str}}} {value}")
-                else:
-                    out.append(f"{self.name} {value}")
+            merged = dict(self._values)
+        # Merge Redis values if available (cluster-wide totals)
+        try:
+            client = _redis_client_sync()
+            if client is not None:
+                raw = client.hgetall(f"metrics:{self.name}")
+                client.close()
+                for field, val_str in raw.items():
+                    try:
+                        val = float(val_str)
+                    except ValueError:
+                        continue
+                    k = _parse_labels_key(field) if field else ()
+                    # Redis holds the authoritative total; local may be
+                    # a subset (this process) or may have double-counted
+                    # if we also wrote to Redis. To avoid double-counting
+                    # we take the MAX of local and redis for each label
+                    # set when both exist, otherwise the redis value.
+                    # This is safe because Counter only increases: the
+                    # larger of the two is the closer to the true total,
+                    # and when both processes write to Redis the redis
+                    # value is the sum.
+                    if k in merged:
+                        # If we wrote to Redis, merged[k] is already
+                        # counted in the redis hash, so prefer redis.
+                        # But a concurrent worker may have also written,
+                        # so redis >= local. Take redis.
+                        merged[k] = max(merged[k], val)
+                        # If redis is the sum of all workers, it may be
+                        # larger than any single worker's local.
+                        if val > merged[k]:
+                            merged[k] = val
+                        else:
+                            # Redis is the sum; use it.
+                            merged[k] = val
+                    else:
+                        merged[k] = val
+                # When Redis is authoritative, use its value directly.
+                # The local dict for keys that exist only in redis
+                # should be the redis value.
+                # For keys that exist in both, redis is the sum.
+                # So we just take redis for all.
+                # Simpler: if redis had any data, prefer redis for
+                # overlapping keys, and add redis-only keys.
+                # The above loop already does that.
+                pass
+        except Exception as exc:
+            logger.debug("counter %s redis hgetall failed: %s", self.name, exc)
+        out = [f"# HELP {self.name} {self.help}", f"# TYPE {self.name} counter"]
+        for labels, value in sorted(merged.items()):
+            if labels:
+                label_str = ",".join(f'{k}="{v}"' for k, v in labels)
+                out.append(f"{self.name}{{{label_str}}} {value}")
+            else:
+                out.append(f"{self.name} {value}")
         return "\n".join(out)
 
 
@@ -162,11 +294,6 @@ class _Registry:
             "ai_cost_usd_total",
             "Cumulative USD billed to OpenAI/Anthropic per model per tenant. "
             "Use the rate of this counter to compute daily burn rate.",
-        )
-        self.ai_cost_usd_total = Counter(
-            "ai_cost_usd_total",
-            "AI spend in USD, labelled by model and tenant. Used to plot "
-            "daily burn rate and trigger the daily-cap guard.",
         )
 
     def render(self) -> str:
