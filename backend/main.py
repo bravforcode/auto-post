@@ -137,9 +137,6 @@ if not _tracing._initialized:
 
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-# Auto-record request count + duration on every endpoint.
-install_middleware(app)
-
 # Rate limiter wiring (slowapi). Must be on app.state so the @limiter.limit
 # decorator in api routers can read it. Exception handler converts the
 # RateLimitExceeded into a 429 with a JSON body.
