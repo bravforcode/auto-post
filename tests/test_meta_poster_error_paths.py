@@ -192,16 +192,13 @@ def test_ad_build_surfaces_429_retry_after(monkeypatch):
 
     result = build_ad_campaign(dry_run=False)
     assert result["ok"] is False
-    # Result must carry the Retry-After hint, either as a dedicated
-    # field or in the response body.
-    retry_after_present = (
-        result.get("retry_after") is not None
-        or result.get("http_status") == 429
-        or "429" in str(result)
-        or "Retry-After" in str(result)
-        or "rate" in str(result).lower()
+    # Result must carry the Retry-After hint as a dedicated field
+    # (operator greps logs for this). Loose match on "rate" was the
+    # old test; tightening because that's what makes GREEN meaningful
+    # (a body that incidentally contains "rate" would have passed).
+    assert result.get("retry_after") is not None or result.get("http_status") == 429, (
+        f"429 + Retry-After must be surfaced as retry_after or http_status; got: {result!r}"
     )
-    assert retry_after_present, f"429 + Retry-After must be surfaced; got: {result!r}"
 
 
 # ── 5: orphan campaign when adset fails ────────────────────────────
@@ -262,10 +259,13 @@ def test_ad_build_warns_on_orphan_adset_when_ad_fails(monkeypatch):
 
     result = build_ad_campaign(dry_run=False)
     assert result["ok"] is False
-    # Result must mention "orphan" + the adset id so the operator
-    # can find and delete it.
-    assert "orphan" in str(result).lower() or "adset_orphan_2" in str(result), (
-        f"orphan adset must be flagged; got: {result!r}"
+    # Result must surface the orphan adset id so the operator can
+    # find and delete it via Ads Manager. The contract is a
+    # dedicated `orphan_adset_id` field (mirrors `orphan_campaign_id`
+    # for the earlier failure point). Future work could consolidate
+    # into a list; for now we pin the field that exists.
+    assert result.get("orphan_adset_id") == "adset_orphan_2", (
+        f"orphan_adset_id must be 'adset_orphan_2'; got: {result!r}"
     )
 
 

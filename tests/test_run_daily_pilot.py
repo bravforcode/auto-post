@@ -250,7 +250,7 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
     # filter excludes AI items.
     fake_env = {
         "META_PAGE_TOKEN": "fake-page-token",
-        "META_AD_ACCOUNT_ID": "act_fake",
+        "META_AD_ACCOUNT_ID": "act_12345",
         "META_ACCESS_TOKEN": "fake-ads-token",
         "META_PAGE_ID": "fake-page-id",
         "OPENAI_API_KEY": "sk-fake",
@@ -319,7 +319,7 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
 
     # ADS call chain: campaign + adset + creative + ad = 4 distinct
     # POSTs to the marketing API.
-    ads_calls = [c for c in recorder.calls if "act_fake" in c["url"]]
+    ads_calls = [c for c in recorder.calls if "act_12345" in c["url"]]
     assert len(ads_calls) >= 4, (
         f"expected >=4 ads API calls, got {len(ads_calls)}: {ads_calls!r}"
     )
