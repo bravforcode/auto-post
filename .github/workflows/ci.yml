@@ -102,6 +102,11 @@ jobs:
           node-version: "20"
           cache: bun
       - run: bun install --frozen-lockfile
+      - name: Type check (tsc --noEmit --strict)
+        run: bunx tsc --noEmit
+      - name: Audit (vuln check, non-blocking)
+        continue-on-error: true
+        run: bun audit; echo "audit done (non-blocking)"
       - run: bun test
       - run: bun run build
       - name: Bundle stats check

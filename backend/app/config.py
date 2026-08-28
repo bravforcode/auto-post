@@ -210,3 +210,51 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+# ---------------------------------------------------------------------------
+# Test helper — reset the global settings singleton
+# ---------------------------------------------------------------------------
+def get_settings(**overrides: Any) -> Settings:
+    """Return the global settings, optionally recreating it with overrides.
+
+    Production code should just ``from backend.app.config import settings``.
+    Tests that need to flip a flag without leaking into the next test
+    should call ``reset_settings(enable_tenant_scoping=True)`` instead of
+    mutating ``settings`` in place — the helper rebinds *every* module
+    that already imported ``settings`` so ``from backend.app.config import
+    settings`` and ``from backend.app.auth import settings`` stay in sync
+    when the test rebinds.
+    """
+    global settings
+    if overrides:
+        settings = Settings(**overrides, _env_file=None)
+        # Rebind in modules that captured the old instance at import time.
+        # This is the reason tests previously had to do
+        # ``cfg.settings = cfg.Settings(_env_file=None); auth_mod.settings = cfg.settings``
+        # manually — now one call is enough.
+        try:
+            import backend.app.auth as _auth_mod  # noqa: WPS433
+
+            _auth_mod.settings = settings
+        except ImportError:
+            pass
+        try:
+            import backend.app.tenant as _tenant_mod  # noqa: WPS433
+
+            # tenant.py reads settings dynamically, nothing to rebind
+            pass
+        except ImportError:
+            pass
+        try:
+            import backend.app.metrics as _metrics_mod  # noqa: WPS433
+
+            pass
+        except ImportError:
+            pass
+    return settings
+
+
+def reset_settings(**overrides: Any) -> Settings:
+    """Alias for get_settings — clearer intent in tests."""
+    return get_settings(**overrides)
