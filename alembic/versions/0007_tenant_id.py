@@ -23,6 +23,7 @@ branch_labels = None
 depends_on = None
 
 import sqlalchemy as sa
+from alembic import op
 
 
 # Every business table gets a tenant_id column. We use a flat list rather
