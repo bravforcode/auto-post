@@ -90,6 +90,15 @@ def gen_with_ai() -> dict:
         "เขียนโพสต์ Facebook ให้ความรู้เรื่องการใช้ AI ทำงาน สำหรับกลุ่มฟรีแลนซ์ไทย 150-200 คำ ภาษาไทยเป็นกันเอง ไม่ใช่โฆษณาตรงๆ",
         "เขียนบทความบล็อกภาษาไทย 600-800 คำ หัวข้อ 'AI สำหรับ SME ไทย: เริ่มใช้จริงใน 7 วัน' พร้อม SEO keyword และ CTA ท้ายบทความ",
     ]
+    # Channel tag matches the index in `prompts`. The order is
+    # significant: run_daily's filter (`if i['channel'] == 'facebook'`)
+    # matches the second item (the Facebook post) when present.
+    # Earlier draft used channel='ai' for every item, which caused
+    # run_daily's auto-post filter to match zero items — the AI
+    # path produced 0 auto-posts. See tests/test_content_generator_error_paths.py
+    # test_gen_with_ai_tags_items_as_facebook_tiktok_blog for the
+    # contract.
+    item_channels = ["tiktok", "facebook", "blog"]
     items = []
     for i, prompt in enumerate(prompts, 1):
         try:
@@ -104,7 +113,8 @@ def gen_with_ai() -> dict:
         except Exception as exc:  # noqa: BLE001
             print(f"AI item {i} failed ({exc}) — using template fallback")
             return gen_templated()
-        items.append({"channel": "ai", "title": f"AI item {i}", "body": body, "status": "queue", "date": date.today().isoformat()})
+        channel = item_channels[i - 1] if i - 1 < len(item_channels) else "facebook"
+        items.append({"channel": channel, "title": f"AI item {i}", "body": body, "status": "queue", "date": date.today().isoformat()})
     return {"generated_at": date.today().isoformat(), "items": items}
 
 

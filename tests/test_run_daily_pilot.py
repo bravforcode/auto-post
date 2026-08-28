@@ -306,15 +306,19 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
         f"expected 3 OpenAI calls (one per prompt in gen_with_ai), got {len(openai_calls)}"
     )
 
-    # FB auto-post: gen_with_ai tags items as channel='ai', not
-    # 'facebook', so run_once's filter at run_daily.run_once:100
-    # (the `if i['channel'] == 'facebook'` check) excludes them.
-    # This is a known gap; we pin it so a future change that does
-    # fix the channel tagging gets caught.
+    # FB auto-post: gen_with_ai now tags items with the channel
+    # that matches each prompt (tiktok / facebook / blog) — see
+    # content_generator.py:item_channels. So one item carries
+    # channel='facebook' and run_once's filter at run_daily.run_once
+    # includes it in the auto-post branch. We expect 1 post call.
+    # (Earlier drafts had gen_with_ai tag every item as 'ai', which
+    # produced 0 auto-posts; commit 7d8d172 / 0b9f1b7 fixed that
+    # bug and now AI-generated FB posts land in the queue and get
+    # auto-posted when META_PAGE_TOKEN is set.)
     post_calls = [c for c in recorder.calls if "/me/feed" in c["url"]]
-    assert len(post_calls) == 0, (
-        f"gen_with_ai tags items as 'ai' (not 'facebook'), so run_daily "
-        f"should not auto-post them. got {len(post_calls)} post calls: {post_calls!r}"
+    assert len(post_calls) == 1, (
+        f"gen_with_ai should produce 1 facebook-tagged item that gets "
+        f"auto-posted; got {len(post_calls)} post calls: {post_calls!r}"
     )
 
     # ADS call chain: campaign + adset + creative + ad = 4 distinct
