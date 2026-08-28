@@ -4,7 +4,7 @@
 
 - **Title:** Auto-Post API  
 - **Version:** 1.0.0-standalone  
-- **Paths:** 26
+- **Paths:** 27
 
 ## Authentication
 
@@ -35,6 +35,7 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 | `POST` | `/api/v1/csrf` | public | `—` | 200 | `—` |
 | `GET` | `/healthz` | public | `—` | 200 | `—` |
 | `GET` | `/metrics` | public | `—` | 200 | `—` |
+| `GET` | `/readyz` | public | `—` | 200 | `—` |
 
 ## Content Engine
 
@@ -43,12 +44,12 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 | `GET` | `/api/v1/content/affiliate-clicks` | public | `—` | 200, 422 | `AffiliateClickList` |
 | `GET` | `/api/v1/content/affiliate-programs` | public | `—` | 200, 422 | `AffiliateProgramList` |
 | `POST` | `/api/v1/content/affiliate-programs` | role: approver|editor | `AffiliateProgramCreate` | 201, 422 | `AffiliateProgramOut` |
-| `GET` | `/api/v1/content/affiliate-programs/{program_id}` | public | `—` | 200, 422 | `AffiliateProgramOut` |
+| `GET` | `/api/v1/content/affiliate-programs/{program_id}` | any authenticated role | `—` | 200, 422 | `AffiliateProgramOut` |
 | `PATCH` | `/api/v1/content/affiliate-programs/{program_id}` | role: approver|editor | `AffiliateProgramPatch` | 200, 422 | `AffiliateProgramOut` |
 | `DELETE` | `/api/v1/content/affiliate-programs/{program_id}` | role: approver | `—` | 204, 422 | `HTTPValidationError` |
 | `GET` | `/api/v1/content/articles` | public | `—` | 200, 422 | `ContentArticleList` |
 | `POST` | `/api/v1/content/articles` | role: approver|editor | `ContentArticleCreate` | 201, 422 | `ContentArticleOut` |
-| `GET` | `/api/v1/content/articles/{article_id}` | public | `—` | 200, 422 | `ContentArticleOut` |
+| `GET` | `/api/v1/content/articles/{article_id}` | any authenticated role | `—` | 200, 422 | `ContentArticleOut` |
 | `PATCH` | `/api/v1/content/articles/{article_id}` | role: approver|editor | `ContentArticlePatch` | 200, 422 | `ContentArticleOut` |
 | `PATCH` | `/api/v1/content/articles/{article_id}/approve` | role: approver | `—` | 200, 422 | `ContentArticleOut` |
 | `POST` | `/api/v1/content/articles/{article_id}/publish` | role: approver | `—` | 200, 422 | `ContentArticleOut` |
