@@ -303,6 +303,13 @@ class _Registry:
             "Cumulative USD billed to OpenAI/Anthropic per model per tenant. "
             "Use the rate of this counter to compute daily burn rate.",
         )
+        self.ai_cost_guard_degraded = Counter(
+            "ai_cost_guard_degraded_total",
+            "Number of times the AI cost guard fell back to the in-process "
+            "counter because Redis was unreachable. A non-zero rate over "
+            "more than a few minutes is operator-actionable: the cap is "
+            "no longer enforced cluster-wide.",
+        )
 
     def render(self) -> str:
         """Emit all metrics in OpenMetrics text format."""
@@ -336,6 +343,7 @@ csrf_rejected_total = metrics.csrf_rejected_total
 app_start_time = metrics.app_start_time
 db_rows = metrics.db_rows
 ai_cost_usd_total = metrics.ai_cost_usd_total
+ai_cost_guard_degraded_total = metrics.ai_cost_guard_degraded
 
 
 # ---------------------------------------------------------------------------

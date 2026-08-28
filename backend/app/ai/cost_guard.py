@@ -92,6 +92,14 @@ def _redis_bump(cost_usd: float, *, tenant: str = "") -> float:
             "ai_cost_guard: Redis unavailable (%s) — allowing call uncapped",
             exc,
         )
+        # Bump the degraded-mode counter so an operator can alert
+        # on it via /metrics. A non-zero rate sustained over more
+        # than a few minutes means the cluster-wide cap is no
+        # longer being enforced.
+        metrics.ai_cost_guard_degraded.inc(
+            reason=type(exc).__name__,
+            tenant=tenant or "default",
+        )
         return cost_usd
 
 

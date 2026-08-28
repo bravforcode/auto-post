@@ -30,8 +30,15 @@ DEFAULT_DAILY_CAP_USD = 5.0
 
 
 def compute_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    """Return the USD cost for one API call. Raises KeyError for unknown
-    models so a typo in the model string fails loud rather than
-    silently bypassing the cap."""
-    p = MODEL_PRICING_USD_PER_1M[model]
+    """Return the USD cost for one API call. Raises ValueError for
+    unknown models so a typo in the model string fails loud with
+    a typed exception callers can handle cleanly (catching
+    KeyError leaks dict-lookup semantics)."""
+    try:
+        p = MODEL_PRICING_USD_PER_1M[model]
+    except KeyError as exc:
+        raise ValueError(
+            f"unknown model {model!r}; add it to MODEL_PRICING_USD_PER_1M "
+            f"in backend/app/ai/cost_table.py or pick a known model"
+        ) from exc
     return (prompt_tokens * p["input"] + completion_tokens * p["output"]) / 1_000_000

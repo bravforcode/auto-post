@@ -56,8 +56,9 @@ def test_subprocess_timeout_kills_hung_process(monkeypatch, tmp_path):
     a 'timeout' reason."""
     from automation import run_daily
 
+    # Tighten the default to keep the test fast.
+    monkeypatch.setenv("RUN_DAILY_SUBPROCESS_TIMEOUT", "1")
     # Simulate a child that sleeps for 60s; the wrapper timeout is 1s.
-    # We use a short sleep + tight timeout to keep the test fast.
     rc, out = run_daily._subprocess_call(
         [sys.executable, "-c", "import time; time.sleep(60)"],
     )
