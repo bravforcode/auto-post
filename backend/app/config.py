@@ -53,6 +53,12 @@ class Settings(BaseSettings):
     # because sys_tid is None).
     default_tenant_id: str = ""
 
+    # --- AI cost guard ---
+    # Daily spend cap per worker (or per tenant in multi-tenant mode).
+    # Set AI_DAILY_CAP_USD=5 (default) in dev. Production should set
+    # this in the per-worker env.
+    ai_daily_cap_usd: float = 5.0
+
     # --- Meta (unified naming — automation/ + agents both use these) ---
     meta_page_token: str = ""
     meta_page_id: str = ""

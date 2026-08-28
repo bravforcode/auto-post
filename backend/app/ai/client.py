@@ -11,6 +11,7 @@ import re
 
 import httpx
 
+from backend.app.ai.cost_guard import AICostCapExceeded, AICostGuard
 from backend.app.ai.models import ChatMessage
 from backend.app.config import settings
 
@@ -32,6 +33,23 @@ class AIClient:
         key = settings.openai_api_key or os.getenv("OPENAI_API_KEY", "")
         if not key:
             raise RuntimeError("AIClient requires OPENAI_API_KEY")
+        # Enforce daily cap BEFORE the upstream call so a rogue loop
+        # can't blow the budget. The guard bumps Redis atomically; a
+        # transient Redis outage degrades to "allow uncapped" (logged)
+        # rather than blocking all requests.
+        guard = AICostGuard(
+            tenant_id=getattr(settings, "default_tenant_id", "") or None
+        )
+        try:
+            guard.charge(
+                model="gpt-4o-mini",
+                prompt_tokens=sum(len(m.content) // 4 for m in messages),
+                completion_tokens=max_tokens,
+            )
+        except AICostCapExceeded as exc:
+            # HTTP 429 in the API layer translates this; raise so the
+            # caller knows the cap was hit, not an OpenAI error.
+            raise
         r = httpx.post(
             "https://api.openai.com/v1/chat/completions",
             headers={"Authorization": f"Bearer {key}"},
