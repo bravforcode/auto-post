@@ -32,7 +32,13 @@ import asyncpg
 import pytest
 
 ALEMBIC = [sys.executable, "-m", "alembic"]
-PG_ADMIN_DSN = "postgresql://auto_post:auto_post@localhost:5433/postgres"
+# PGPORT defaults to 5433 (the project's dev docker-compose port).
+# CI service containers expose 5432; set PGPORT=5432 in the workflow
+# to switch.
+_PG_PORT = os.environ.get("PGPORT", "5433")
+PG_ADMIN_DSN = os.environ.get(
+    "PG_ADMIN_DSN", f"postgresql://auto_post:auto_post@localhost:{_PG_PORT}/postgres"
+)
 
 
 async def _admin_exec(dsn: str, sql: str) -> None:
@@ -129,7 +135,38 @@ def pg_schema():
 
     The schema's tables all live under the same search_path so
     multiple tests can run in parallel without colliding.
+
+    Skips if no live Postgres with the expected credentials is
+    reachable — the project keeps this test opt-in (it needs CREATE
+    DATABASE privileges the in-memory sqlite path can't provide).
     """
+    import socket
+
+    host = PG_ADMIN_DSN.split("@")[1].split("/")[0].split(":")[0]
+    port = int(PG_ADMIN_DSN.split(":")[-1].split("/")[0])
+    try:
+        with socket.create_connection((host, port), timeout=1):
+            pass
+    except OSError as exc:
+        pytest.skip(f"no live postgres at {host}:{port}: {exc}")
+
+    # Probe auth too — TCP open isn't enough. The CI service
+    # container creates `auto_post` with password `auto_post`; local
+    # docker-compose does the same. If auth fails we skip so the
+    # rest of the suite still runs in environments that lack a
+    # matching PG role.
+    async def _probe():
+        try:
+            conn = await asyncpg.connect(PG_ADMIN_DSN)
+            await conn.close()
+        except Exception as exc:
+            return exc
+        return None
+
+    auth_err = asyncio.run(_probe())
+    if auth_err is not None:
+        pytest.skip(f"postgres auth failed at {PG_ADMIN_DSN}: {auth_err}")
+
     db_name = f"alembic_e2e_{uuid.uuid4().hex[:8]}"
     schema = "t"
     sync_dsn, async_dsn = asyncio.run(_create_test_db_and_schema(db_name, schema))
