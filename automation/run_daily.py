@@ -7,63 +7,120 @@ Steps:
   2. If META_PAGE_TOKEN is set: post the first FB item to the page
   3. Build a Meta ad campaign in DRY-RUN (PAUSED) — never spends money
   4. Report what happened
+
+The actual work lives in `run_once(generation_fn, poster_fn, ads_fn)` so
+tests can inject fakes without crossing the subprocess boundary. The
+CLI entrypoint (main) builds the real callables from os.environ.
 """
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def main() -> int:
-    # 1. Generate
+def _subprocess_call(cmd: list[str]) -> tuple[int, str]:
+    """Run a command in the repo root. Returns (returncode, stdout)."""
     r = subprocess.run(
-        [sys.executable, str(ROOT / "automation" / "content_generator.py"), "--ai"],
+        cmd,
         capture_output=True,
         text=True,
-        cwd=ROOT,
+        cwd=str(ROOT),
     )
-    print(r.stdout)
-    if r.returncode != 0:
-        print(r.stderr)
-        return r.returncode
+    return r.returncode, (r.stdout or "") + (r.stderr or "")
 
-    # newest generated file
+
+def _generate_and_write() -> int:
+    """Default generate_fn: shell out to content_generator.py --ai
+    and rely on it to write docs/content/generated/daily-*.json.
+
+    We don't return the data — run_once will re-read the newest
+    file, which is what the test fixtures also exercise. The
+    re-read is a documented footgun if multiple files exist from
+    different runs on the same day; see the test for the failure
+    mode we are not fixing here.
+    """
+    rc, out = _subprocess_call(
+        [sys.executable, str(ROOT / "automation" / "content_generator.py"), "--ai"]
+    )
+    print(out, end="")
+    return rc
+
+
+def _read_newest() -> dict | None:
+    """Read the lexically newest daily-*.json. None if none exist."""
     gen_dir = ROOT / "docs" / "content" / "generated"
     files = sorted(gen_dir.glob("daily-*.json"))
     if not files:
+        return None
+    return json.loads(files[-1].read_text(encoding="utf-8"))
+
+
+def _cli_post(body: str) -> int:
+    rc, out = _subprocess_call(
+        [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--post", body]
+    )
+    print("AUTO-POST:", out.strip()[:400])
+    return rc
+
+
+def _cli_ads() -> int:
+    rc, out = _subprocess_call(
+        [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--ads"]
+    )
+    print("ADS:", out.strip()[:400])
+    return rc
+
+
+def run_once(
+    generate_fn: Callable[[], int] = _generate_and_write,
+    post_fn: Callable[[str], int] = _cli_post,
+    ads_fn: Callable[[], int] = _cli_ads,
+    read_newest_fn: Callable[[], dict | None] = _read_newest,
+    env: dict | None = None,
+) -> int:
+    """Pipeline body. Tests inject fakes via the callables.
+
+    Returns 0 on success, non-zero on a hard failure. The ads step
+    is non-fatal: if the campaign dry-run fails we still post and
+    report a partial summary. (Real pilot cost control lives in the
+    PAUSED status, not in the orchestrator's exit code.)
+    """
+    env = env if env is not None else os.environ
+
+    # 1. Generate
+    rc = generate_fn()
+    if rc != 0:
+        return rc
+
+    # 2. Re-read the newest daily-*.json. The generator is the
+    # source of truth for the file name; we just trust its output.
+    data = read_newest_fn()
+    if data is None:
         print("no content generated")
         return 1
-    data = json.loads(files[-1].read_text(encoding="utf-8"))
     fb_items = [i for i in data["items"] if i["channel"] == "facebook" and i.get("status") == "queue"]
     tiktok_items = [i for i in data["items"] if i["channel"] == "tiktok"]
 
-    # 2. Auto-post FB (only if token configured — otherwise queue only)
-    if fb_items and os.environ.get("META_PAGE_TOKEN"):
-        r = subprocess.run(
-            [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--post", fb_items[0]["body"]],
-            capture_output=True,
-            text=True,
-            cwd=ROOT,
-        )
-        print("AUTO-POST:", r.stdout.strip())
+    # 3. Auto-post FB (only if token configured — otherwise queue only)
+    if fb_items and env.get("META_PAGE_TOKEN"):
+        post_fn(fb_items[0]["body"])
     else:
         print("AUTO-POST: skipped (META_PAGE_TOKEN not set — items queued for manual posting)")
 
-    # 3. Build ad campaign (always DRY-RUN/paused — safe)
-    r = subprocess.run(
-        [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--ads"],
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-    )
-    print("ADS:", r.stdout.strip()[:400])
+    # 4. Build ad campaign (always DRY-RUN/paused — safe)
+    ads_fn()
 
-    # 4. Summary for the commit message
+    # 5. Summary for the commit message
     print(f"SUMMARY: {len(fb_items)} FB items, {len(tiktok_items)} TikTok scripts queued")
     return 0
+
+
+def main() -> int:
+    return run_once()
 
 
 if __name__ == "__main__":
