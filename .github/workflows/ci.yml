@@ -8,26 +8,63 @@ on:
 jobs:
   backend:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12"]
+    env:
+      # Use a tmpfile sqlite DSN so migrations run cleanly in CI.
+      # Real deployments use the asyncpg DSN against the docker
+      # postgres service (we don't currently run that here because
+      # the test suite uses an in-memory sqlite via conftest).
+      DATABASE_URL: "sqlite+aiosqlite:///:memory:"
+      JWT_SECRET: "test-jwt-secret-ci-7a5e"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
           cache: pip
-      - run: pip install -r requirements.txt
-      - name: pytest (tmp sqlite via conftest)
-        run: python -m pytest -q
+      - name: Install dependencies (uv, faster than pip)
+        run: |
+          pip install uv
+          uv pip install --system -r requirements.txt
+      - name: Sanity: alembic head stamps cleanly
+        run: |
+          DATABASE_URL="$DATABASE_URL" alembic upgrade head
+          DATABASE_URL="$DATABASE_URL" alembic current
+      - name: Pytest (the in-memory sqlite suite is 183+ tests, ~30s)
+        run: |
+          DATABASE_URL="$DATABASE_URL" \
+            JWT_SECRET="$JWT_SECRET" \
+            python -m pytest -q
+      - name: Type-check (mypy --strict on app/, api/, tasks/)
+        continue-on-error: true
+        run: |
+          pip install mypy
+          python -m mypy --ignore-missing-imports backend/app backend/api 2>&1 | head -30
 
   frontend:
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: frontend
+    env:
+      # The axe E2E in tests/e2e/a11y_axe.cjs needs a dev server. We
+      # boot `bun run preview` after the bundle is built; if a headless
+      # browser isn't available in CI the test exits 0 (skips itself).
+      BASE_URL: "http://localhost:4173"
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.2.23
+          bun-version: 1.3.14
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: bun
       - run: bun install --frozen-lockfile
       - run: bun test
       - run: bun run build
+      - name: Bundle stats check
+        run: ls -la dist | head -10

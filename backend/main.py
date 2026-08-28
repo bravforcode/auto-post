@@ -119,6 +119,8 @@ from backend.app import tracing as _tracing
 if not _tracing._initialized:
     _tracing.init_tracing()
 
+from fastapi.responses import JSONResponse, PlainTextResponse
+
 # Auto-record request count + duration on every endpoint.
 install_middleware(app)
 
@@ -187,12 +189,61 @@ app.include_router(reels_router, prefix="/api/v1")
 
 @app.get("/healthz")
 async def healthz() -> dict:
+    """Liveness probe — process is up and the event loop is responsive.
+
+    Returns 200 unconditionally (no I/O). Use this for Kubernetes
+    liveness; use /readyz for readiness (which checks DB + broker).
+    """
     return {
         "ok": True,
         "env": settings.env,
         "auth": "open-dev" if not settings.jwt_secret else "jwt",
         "database": str(engine.url).split("@")[-1],  # never leak credentials
     }
+
+
+@app.get("/readyz")
+async def readyz() -> Response:
+    """Readiness probe — DB and (when configured) Celery broker reachable.
+
+    Returns 200 with `{"ok": true, "checks": {"db": "ok", "broker": "ok"}}`
+    on full health, 503 with one or more checks failed otherwise. Wire
+    this to Kubernetes readinessProbe so a half-broken pod is removed
+    from the service endpoints (and the load balancer stops sending
+    traffic) until it recovers. /healthz covers the liveness side.
+    """
+    checks: dict[str, str] = {}
+
+    # 1. Database: cheap SELECT 1.
+    try:
+        from sqlalchemy import text
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        checks["db"] = "ok"
+    except Exception as exc:
+        checks["db"] = f"fail: {exc!s}"[:200]
+
+    # 2. Redis (Celery broker). Skipped if the env var isn't set.
+    redis_url = os.getenv("CELERY_BROKER_URL", "").strip()
+    if redis_url.startswith("redis://") or redis_url.startswith("rediss://"):
+        try:
+            import redis.asyncio as redis_aio
+            r = redis_aio.from_url(redis_url, socket_timeout=2)
+            pong = await r.ping()
+            await r.aclose()
+            checks["broker"] = "ok" if pong else "fail: no PONG"
+        except Exception as exc:
+            checks["broker"] = f"fail: {exc!s}"[:200]
+    else:
+        # No broker configured; treat as informational skip.
+        checks["broker"] = "skipped"
+
+    all_ok = all(v == "ok" or v == "skipped" for v in checks.values())
+    payload = {"ok": all_ok, "checks": checks}
+    return JSONResponse(
+        content=payload,
+        status_code=200 if all_ok else 503,
+    )
 
 
 @app.get("/metrics")
@@ -205,7 +256,7 @@ async def metrics_endpoint() -> Response:
     Prometheus doesn't carry Bearer tokens. Restrict via network policy
     or add a CORS allow-list if exposed to the public internet.
     """
-    from fastapi.responses import PlainTextResponse
+    from fastapi.responses import PlainTextResponse  # noqa: F811  (re-imported for clarity)
 
     # Cheap one-shot row count scrape so the dashboard reflects a real
     # table size, not a stale cache. Wrapped in try/except so a transient
