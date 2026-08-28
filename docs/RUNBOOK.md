@@ -249,15 +249,25 @@ but isolation is silently disabled.
 
 ---
 
-## 9. Pilot rollback (kill switches)
+## 9. Pilot rollback (8 rollback tools)
 
 Pilot Day 0 already verified integration tests in
-`tests/test_run_daily_pilot.py`. The four switches below give the
+`tests/test_run_daily_pilot.py`. The eight tools below give the
 operator a way to stop the pipeline at any layer, in order from
 **least disruptive to most disruptive**. Use the first one that
 matches the situation; only escalate if the leak continues.
 
-### Switch A — stop ad spend only (lowest blast radius)
+**Scope tag** (per tool):
+- `[code]` — changes behavior in our system, takes effect on the
+  next cron tick or restart.
+- `[platform]` — UI action in a third-party platform (Meta Ads
+  Manager, Facebook Page, etc.). Not under our control; takes
+  effect on the platform's processing time.
+
+This avoids implying that everything here is a "kill switch" in
+our code when two of the eight are platform actions.
+
+### Switch A `[platform]` — stop ad spend only (lowest blast radius)
 
 The daily pipeline builds the ad campaign in `PAUSED` state by
 default, so the platform is already safe. If a campaign is ever
@@ -273,7 +283,7 @@ must pass `--live --yes` to `meta_poster.py`):
 
 This stops spend within ~1 minute. No code change, no env change.
 
-### Switch B — stop AI spend
+### Switch B `[code]` — stop AI spend
 
 Set `AI_DAILY_CAP_USD=0` in the env (or `0.01` for an effective
 shutoff), then restart the API + worker processes. The
@@ -293,7 +303,7 @@ docker compose restart api worker
 Get-Process python | Stop-Process; uvicorn ... ; celery ...
 ```
 
-### Switch C — stop the scheduled run
+### Switch C `[code]` — stop the scheduled run
 
 Disable the cron / scheduled task so `run_daily.py` stops running
 entirely. The next scheduled run will not fire, and the existing
@@ -306,7 +316,7 @@ Disable-ScheduledTask -TaskName "run_daily"
 crontab -e  # comment out the run_daily line
 ```
 
-### Switch D — fail-closed confirm gates
+### Switch D `[code]` — fail-closed confirm gates
 
 If you suspect the next cron run will try to spend money, unset the
 env vars that allow `--live`:
@@ -323,7 +333,7 @@ Without these, `meta_poster.py --ads --live`, `clip_poster.py
 (exit 2, refusal to stderr). The cron keeps running in dry-run
 mode only.
 
-### Switch E — revoke a leaked token
+### Switch E `[code]` — revoke a leaked token
 
 If a token was leaked, hit the revoke endpoint with that token in
 the Authorization header:
@@ -339,7 +349,7 @@ The endpoint is idempotent — calling it twice is fine. See
 `tests/test_jwt_revocation_rotation.py::test_revoked_token_is_rejected`
 and the implementation in `backend/main.py:338`.
 
-### Switch F — remove live FB / IG / TikTok posts that already went out
+### Switch F `[platform]` — remove live FB / IG / TikTok posts that already went out
 
 `meta_poster.py` has no `--delete` flag yet. Use the platform's
 admin UI for fast removal:
@@ -352,7 +362,7 @@ If you want automation, open a follow-up issue; the rollback test
 contract is: "after `--delete <post_id>`, the post is gone and the
 post-id 404s on subsequent fetch."
 
-### Switch G — wipe generated content (optional audit cleanup)
+### Switch G `[code]` — wipe generated content (optional audit cleanup)
 
 The pipeline writes a `daily-*.json` to `docs/content/generated/`
 on every run. The files are safe to delete; they are regenerated
@@ -365,7 +375,7 @@ Remove-Item "C:\auto-post\docs\content\generated\daily-$(Get-Date -Format yyyy-M
 Remove-Item "C:\auto-post\docs\content\generated\daily-*.json"
 ```
 
-### Switch H — full nuclear option (last resort)
+### Switch H `[code]` — full nuclear option (last resort)
 
 If you suspect the deploy itself is compromised (stolen creds, a
 bad push that bypasses the gates):
