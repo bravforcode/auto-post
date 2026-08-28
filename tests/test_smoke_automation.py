@@ -3,6 +3,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
@@ -111,6 +113,66 @@ def test_meta_poster_ads_live_with_yes_calls_builder(monkeypatch, capsys):
     assert called["n"] and _spy.calls if hasattr(_spy, "calls") else True
     # No inspect on _spy (it's a plain function); check via return captured above.
     assert called["n"] == 1
+
+
+def test_youtube_pipeline_publish_refuses_without_confirm(monkeypatch, capsys):
+    """youtube_pipeline --publish without --yes must exit non-zero
+    without calling publish_sync (which would talk to the real
+    YouTube API). Same shape as the meta_poster + clip_poster
+    confirm-gate regressions."""
+    from automation import youtube_pipeline as yp
+
+    published = {"n": 0}
+
+    def _bomb(*a, **kw):
+        published["n"] += 1
+        return []
+
+    monkeypatch.setattr(yp, "publish_sync", _bomb)
+    monkeypatch.setattr(yp, "_load_db_env", lambda: None)
+
+    async def _noop_run(args):
+        return []
+
+    monkeypatch.setattr(yp, "run", _noop_run)
+    monkeypatch.setattr(
+        "sys.argv", ["youtube_pipeline.py", "--publish"]
+    )
+    with pytest.raises(SystemExit) as exc_info:
+        yp.main()
+    assert exc_info.value.code != 0, "live must refuse without --yes"
+    out = capsys.readouterr()
+    combined = (out.out + out.err).lower()
+    assert "confirm" in combined or "--yes" in combined
+    assert published["n"] == 0, "publish_sync must not be called"
+
+
+def test_youtube_pipeline_publish_with_yes_calls_publisher(monkeypatch, capsys):
+    """--publish --yes must reach publish_sync. We can't exercise
+    the real path (no OAuth creds, no broker) so the test just
+    asserts the gate accepts --yes and the publish function is
+    called with a non-empty list of reel ids."""
+    from automation import youtube_pipeline as yp
+
+    published = {"n": 0}
+
+    def _spy(reel_ids):
+        published["n"] += 1
+        return [(rid, {"status": "published"}) for rid in reel_ids]
+
+    async def _fake_run(args):
+        # Two rows ready to ship (simulating the enqueue+approve path).
+        return ["reel-1", "reel-2"]
+
+    monkeypatch.setattr(yp, "publish_sync", _spy)
+    monkeypatch.setattr(yp, "run", _fake_run)
+    monkeypatch.setattr(yp, "_load_db_env", lambda: None)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["youtube_pipeline.py", "--enqueue", "--auto-approve", "--publish", "--yes"],
+    )
+    yp.main()
+    assert published["n"] == 1, "publish_sync must be called when --yes is set"
 
 
 def test_clip_poster_live_refuses_without_confirm(monkeypatch, capsys, tmp_path):

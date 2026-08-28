@@ -158,9 +158,28 @@ def main() -> None:
     ap.add_argument("--enqueue", action="store_true", help="create reels_queue rows for new clips")
     ap.add_argument("--auto-approve", action="store_true", help="pending -> ready without human approval")
     ap.add_argument("--publish", action="store_true", help="run the real upload (needs OAuth creds)")
+    # --publish uploads the reel bytes to YouTube via OAuth and
+    # creates a public video. Require explicit --yes (or the
+    # matching env var) so a misconfigured cron or shell typo can't
+    # silently ship a half-edited clip. Same shape as the meta_poster
+    # and clip_poster confirm gates (see commit 1c27972).
+    ap.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirm --publish actions (required for any non-dry-run)",
+    )
     args = ap.parse_args()
 
     _load_db_env()
+
+    if args.publish and not args.yes and not os.environ.get("YOUTUBE_PIPELINE_CONFIRM_LIVE"):
+        print(
+            "REFUSED: --publish requires --yes or YOUTUBE_PIPELINE_CONFIRM_LIVE=1. "
+            "Re-run with --yes to confirm (this call uploads to YouTube).",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+
     reel_ids = asyncio.run(run(args))
     if not reel_ids or not args.publish:
         return
