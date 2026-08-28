@@ -85,13 +85,30 @@ async def test_csrf_tokens_are_unique(csrf_client):
 
 
 async def test_csrf_token_does_not_embed_secret(csrf_client):
-    """The token must not contain CSRF_SECRET or any base64 of it."""
+    """The token must not contain CSRF_SECRET or any base64 of it.
+
+    Token format (from mint_csrf_token):
+        <nonce>|<exp>|<safe-origin>|<hmac>
+    where safe-origin is the request's Origin with '|' replaced by
+    '_'. The token does carry the origin in plaintext (so the server
+    can extract it for binding) but it must NOT carry the secret
+    itself — the HMAC is keyed on the secret and is one-way.
+    """
+    import os
+    secret = os.environ["CSRF_SECRET"]
     r = await csrf_client.post("/api/v1/csrf", headers={"Origin": "http://localhost:5175"})
     token = r.json()["token"]
-    # tokens are url-safe base64 (a-z, A-Z, 0-9, -, _)
-    assert all(c.isalnum() or c in "-_" for c in token)
-    # The token should be opaque — no recognizable payload structure.
-    assert "." not in token  # not a JWT
+    # tokens are pipe-delimited segments
+    assert "|" in token
+    parts = token.split("|")
+    assert len(parts) == 4
+    nonce, exp_str, tok_origin, sig = parts
+    # Secret must not appear anywhere in the token.
+    assert secret not in token
+    # Origin IS in the token (that's the binding).
+    assert tok_origin == "http://localhost:5175"
+    # Sig is hex, not the secret.
+    assert sig != secret
     assert "{" not in token and "}" not in token  # not JSON
 
 
