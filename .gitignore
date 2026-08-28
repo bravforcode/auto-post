@@ -34,3 +34,14 @@ scripts/bun_*.log
 .opencode/
 .opencode-data/
 .mcp_config*
+
+# Test-runner generated content (regenerated on every run; only the
+# latest matters). The 4 already-tracked files from 2026-08-25 stay
+# in the repo because they were committed as test fixtures for the
+# alembic-missing-column fix; this glob suppresses everything new
+# that pollutes the dir from test runs.
+docs/content/generated/daily-*.json
+!docs/content/generated/daily-2026-08-25-19060b.json
+!docs/content/generated/daily-2026-08-25-1aafec.json
+!docs/content/generated/daily-2026-08-25-73d23c.json
+!docs/content/generated/daily-2026-08-25-aba6ca.json
