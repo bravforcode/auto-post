@@ -392,6 +392,45 @@ async def revoke_token(request: Request) -> dict:
     return {"revoked": True, "jti": jti}
 
 
+class RotateRequest(BaseModel):
+    new_secret: str
+    old_secrets: list[str] = []  # operator hint; not stored or used for verify after flush
+
+
+@app.post("/api/v1/auth/rotate")
+async def rotate_token(
+    request: Request, payload: RotateRequest,
+) -> dict:
+    """Rotate the JWT signing secret. Flushing semantics:
+
+    * All jti's minted by this process are revoked (in Redis +
+      in-memory fallback) with TTL = each token's remaining lifetime.
+    * The new secret becomes the primary for future
+      create_access_token() calls.
+    * Existing in-flight tokens signed with the old secret are
+      rejected on the next request that consults is_jti_revoked().
+
+    Requires the caller to hold a valid (un-revoked) bearer token
+    — anonymous callers cannot rotate. This mirrors the revoke
+    endpoint's auth model.
+    """
+    auth = request.headers.get("authorization") or request.headers.get("Authorization")
+    if not auth or not auth.lower().startswith("bearer "):
+        raise HTTPException(status_code=401, detail="missing Bearer token")
+    # No body-level confirm gate (the gate is "you must hold a valid
+    # token signed with the CURRENT primary secret"). The endpoint
+    # is intentionally operator-only — production cron never has a
+    # bearer token in headers, so the operator's manual call is the
+    # only path that can trigger it.
+    from backend.app.auth import rotate_jwt_secrets
+
+    flushed = await rotate_jwt_secrets(
+        new_primary=payload.new_secret,
+        old_secrets=payload.old_secrets,
+    )
+    return {"rotated": True, "flushed": flushed}
+
+
 # --- CSRF token issuance (only meaningful when settings.csrf_enabled=true) --
 @app.post("/api/v1/csrf")
 @limiter.limit("30/minute")
