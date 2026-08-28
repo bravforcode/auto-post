@@ -297,12 +297,15 @@ async def _seed_keywords(site: str) -> dict[str, Any]:
 def generate_article_task(self, keyword_id: str) -> dict[str, Any]:
     """Queue an AI article generation from a keyword."""
     try:
-        return execute_managed_async_task(
+        result = execute_managed_async_task(
             task_name="content_engine.generate_article",
             queue=DEFAULT_QUEUE,
             coroutine_factory=lambda: _generate_article(keyword_id),
         )
+        metrics.publish_tasks_total.inc(task="generate_article", outcome="ok")
+        return result
     except Exception as exc:
+        metrics.publish_tasks_total.inc(task="generate_article", outcome="error")
         logger.warning("Article generation failed for %s: %s", keyword_id, exc)
         raise self.retry(exc=exc, countdown=60 * (self.request.retries + 1))
 
@@ -317,12 +320,15 @@ def generate_article_task(self, keyword_id: str) -> dict[str, Any]:
 def publish_article_task(self, article_id: str) -> dict[str, Any]:
     """Publish an approved article and trigger site rebuild."""
     try:
-        return execute_managed_async_task(
+        result = execute_managed_async_task(
             task_name="content_engine.publish_article",
             queue=DEFAULT_QUEUE,
             coroutine_factory=lambda: _publish_article(article_id),
         )
+        metrics.publish_tasks_total.inc(task="publish_article", outcome="ok")
+        return result
     except Exception as exc:
+        metrics.publish_tasks_total.inc(task="publish_article", outcome="error")
         logger.warning("Article publish failed for %s: %s", article_id, exc)
         raise self.retry(exc=exc, countdown=60)
 
@@ -333,11 +339,18 @@ def publish_article_task(self, article_id: str) -> dict[str, Any]:
 )
 def seed_keywords_task(site: str) -> dict[str, Any]:
     """Batch seed keyword templates for a site."""
-    return execute_managed_async_task(
-        task_name="content_engine.seed_keywords",
-        queue=DEFAULT_QUEUE,
-        coroutine_factory=lambda: _seed_keywords(site),
-    )
+    try:
+        result = execute_managed_async_task(
+            task_name="content_engine.seed_keywords",
+            queue=DEFAULT_QUEUE,
+            coroutine_factory=lambda: _seed_keywords(site),
+        )
+        metrics.publish_tasks_total.inc(task="seed_keywords", outcome="ok")
+        return result
+    except Exception as exc:
+        metrics.publish_tasks_total.inc(task="seed_keywords", outcome="error")
+        logger.warning("Seed keywords failed for %s: %s", site, exc)
+        raise
 
 
 # =============================================================================
