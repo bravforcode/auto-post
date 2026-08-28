@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.database import get_db
 from backend.app.auth import Principal, get_current_user_from_token, get_optional_user, require_role
 from backend.app.rate_limit import LIMIT_WRITE_HEAVY, LIMIT_WRITE_LIGHT, apply_limits
+from backend.app.tenant import scoped_query, scope_insert
 from backend.models.content_engine import (
     AffiliateClick,
     AffiliateProgram,
@@ -79,14 +80,16 @@ async def _audit(
 # =============================================================================
 @router.get("/keywords", response_model=ContentKeywordList)
 async def list_keywords(
+    request: Request,
     db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
     site: str | None = Query(None, pattern="^(site_a|site_b)$"),
-    status: str | None = Query(None, pattern="^(pending|draft|review|approved|published|archived|failed)$"),
+    status: str | None = Query(None, pattern="^(pending|processing|completed|failed)$"),
     language: str | None = Query(None, pattern="^(en|th)$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> ContentKeywordList:
-    query = select(ContentKeyword)
+    query = scoped_query(db, current_user, select(ContentKeyword))
     if site:
         query = query.where(ContentKeyword.site == site)
     if status:
@@ -104,6 +107,7 @@ async def list_keywords(
 @router.post("/keywords", response_model=ContentKeywordOut, status_code=201)
 async def create_keyword(request: Request, db: DbSession, payload: ContentKeywordCreate, user: EditorUser) -> ContentKeywordOut:
     row = ContentKeyword(**payload.model_dump())
+    scope_insert(user, row)
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -114,7 +118,11 @@ async def create_keyword(request: Request, db: DbSession, payload: ContentKeywor
 async def batch_create_keywords(
     request: Request, db: DbSession, payloads: list[ContentKeywordCreate], user: EditorUser
 ) -> list[ContentKeywordOut]:
-    rows = [ContentKeyword(**p.model_dump()) for p in payloads]
+    rows = []
+    for p in payloads:
+        r = ContentKeyword(**p.model_dump())
+        scope_insert(user, r)
+        rows.append(r)
     db.add_all(rows)
     await db.commit()
     for r in rows:
@@ -157,6 +165,7 @@ async def delete_keyword(request: Request, keyword_id: UUID, db: DbSession, user
 @router.get("/articles", response_model=ContentArticleList)
 async def list_articles(
     db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
     site: str | None = Query(None, pattern="^(site_a|site_b)$"),
     # Fix: added 'processing' to match new STATUS_CHOICES in model
     status: str | None = Query(None, pattern="^(pending|processing|draft|review|approved|published|archived|failed)$"),
@@ -166,7 +175,7 @@ async def list_articles(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> ContentArticleList:
-    query = select(ContentArticle)
+    query = scoped_query(db, current_user, select(ContentArticle))
     if site:
         query = query.where(ContentArticle.site == site)
     if status:
@@ -309,12 +318,13 @@ async def publish_article(request: Request, article_id: UUID, db: DbSession, cur
 @router.get("/affiliate-programs", response_model=AffiliateProgramList)
 async def list_affiliate_programs(
     db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
     site: str | None = Query(None, pattern="^(site_a|site_b)$"),
     status: str | None = Query(None, pattern="^(active|paused|broken)$"),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> AffiliateProgramList:
-    query = select(AffiliateProgram)
+    query = scoped_query(db, current_user, select(AffiliateProgram))
     if site:
         query = query.where(AffiliateProgram.site == site)
     if status:
@@ -331,6 +341,7 @@ async def create_affiliate_program(
     request: Request, db: DbSession, payload: AffiliateProgramCreate, user: EditorUser
 ) -> AffiliateProgramOut:
     row = AffiliateProgram(**payload.model_dump())
+    scope_insert(user, row)
     db.add(row)
     await db.commit()
     await db.refresh(row)
@@ -374,12 +385,13 @@ async def delete_affiliate_program(request: Request, program_id: UUID, db: DbSes
 @router.get("/affiliate-clicks", response_model=AffiliateClickList)
 async def list_affiliate_clicks(
     db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
     site: str | None = Query(None, pattern="^(site_a|site_b)$"),
     program_slug: str | None = None,
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
 ) -> AffiliateClickList:
-    query = select(AffiliateClick)
+    query = scoped_query(db, current_user, select(AffiliateClick))
     if site:
         query = query.where(AffiliateClick.site == site)
     if program_slug:
@@ -397,12 +409,16 @@ async def list_affiliate_clicks(
 @router.get("/revenue", response_model=RevenueSnapshotList)
 async def list_revenue_snapshots(
     db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
     days: int = Query(30, ge=1, le=365),
     limit: int = Query(50, ge=1, le=365),
     offset: int = Query(0, ge=0),
 ) -> RevenueSnapshotList:
     since = datetime.now(UTC) - timedelta(days=days)
-    query = select(RevenueSnapshot).where(RevenueSnapshot.date >= since)
+    query = scoped_query(
+        db, current_user,
+        select(RevenueSnapshot).where(RevenueSnapshot.date >= since),
+    )
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
     result = await db.execute(query.order_by(desc(RevenueSnapshot.date)).limit(limit).offset(offset))
     items = [RevenueSnapshotOut.model_validate(row) for row in result.scalars().all()]

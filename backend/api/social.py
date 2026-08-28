@@ -13,9 +13,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.auth import Principal, require_role
+from backend.app.auth import Principal, get_optional_user, require_role
 from backend.app.database import get_db
 from backend.app.rate_limit import LIMIT_WRITE_HEAVY, apply_limits
+from backend.app.tenant import scoped_query, scope_insert
 from backend.models.social import ApprovalAuditLog, ReelQueueItem, SocialPost
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
@@ -109,11 +110,12 @@ social_router = APIRouter(prefix="/social", tags=["social"])
 @social_router.get("/posts", response_model=SocialPostList)
 async def list_social_posts(
     db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
     status: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> SocialPostList:
-    q = select(SocialPost)
+    q = scoped_query(db, current_user, select(SocialPost))
     if status:
         q = q.where(SocialPost.status == status)
     total = await db.scalar(select(func.count()).select_from(q.subquery()))
@@ -124,6 +126,7 @@ async def list_social_posts(
 @social_router.post("/posts", response_model=SocialPostOut, status_code=201)
 async def create_social_post(request: Request, db: DbSession, payload: SocialPostCreate, user: EditorUser) -> SocialPostOut:
     row = SocialPost(site=payload.site, channel=payload.channel, body=payload.body, created_by=user.email)
+    scope_insert(user, row)
     db.add(row)
     await db.flush()
     await _audit(db, entity_type="social_post", entity_id=row.id, action="create",
@@ -177,11 +180,12 @@ reels_router = APIRouter(prefix="/reels", tags=["reels"])
 @reels_router.get("", response_model=ReelList)
 async def list_reels(
     db: DbSession,
+    current_user: Principal | None = Depends(get_optional_user),
     status: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> ReelList:
-    q = select(ReelQueueItem)
+    q = scoped_query(db, current_user, select(ReelQueueItem))
     if status:
         q = q.where(ReelQueueItem.status == status)
     total = await db.scalar(select(func.count()).select_from(q.subquery()))
@@ -192,6 +196,7 @@ async def list_reels(
 @reels_router.post("", response_model=ReelOut, status_code=201)
 async def create_reel(request: Request, db: DbSession, payload: ReelCreate, user: EditorUser) -> ReelOut:
     row = ReelQueueItem(clip_path=payload.clip_path, caption=payload.caption)
+    scope_insert(user, row)
     db.add(row)
     await db.flush()
     await _audit(db, entity_type="reel", entity_id=row.id, action="create",
