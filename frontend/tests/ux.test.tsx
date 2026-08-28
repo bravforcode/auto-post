@@ -58,12 +58,17 @@ function makeWrapper() {
 async function renderArticles() {
   localStorage.setItem('ap_token', fakeJwt({ sub: 't@t', role: 'approver' }))
   const Wrapper = makeWrapper()
-  render(
-    <Wrapper>
-      <ContentEngine />
-    </Wrapper>,
-  )
-  await new Promise((r) => setTimeout(r, 50)) // let queries settle
+  await act(async () => {
+    render(
+      <Wrapper>
+        <ContentEngine />
+      </Wrapper>,
+    )
+  })
+  // Flush useEffect + query resolution microtasks.
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0))
+  })
 }
 
 function keyOn(el: Element, key: string) {
@@ -81,7 +86,9 @@ describe('UX hardening', () => {
 
   test('approve click shows success toast', async () => {
     await renderArticles()
-    ;(screen.getByTestId('approve-a1') as HTMLElement).click()
+    await act(async () => {
+      (screen.getByTestId('approve-a1') as HTMLElement).click()
+    })
     await waitFor(
       () => expect(screen.getByTestId('toast-success').textContent).toBe('Article approved'),
       { timeout: 3000 },
@@ -96,8 +103,12 @@ describe('UX hardening', () => {
 
   test("keyDown 'r' targeting INPUT is ignored (no toast)", async () => {
     await renderArticles()
-    ;(screen.getByTestId('reject-a1') as HTMLElement).click()
-    await new Promise((r) => setTimeout(r, 50))
+    await act(async () => {
+      (screen.getByTestId('reject-a1') as HTMLElement).click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
     keyOn(screen.getByTestId('reject-reason-a1'), 'r')
     await new Promise((r) => setTimeout(r, 300))
     expect(screen.queryByTestId('toast-success')).toBeNull()

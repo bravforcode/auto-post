@@ -1,12 +1,23 @@
 /** RBAC UI gating + tab switching — renders real components with stubbed fetch. */
 import './happydom'
 import { beforeEach, describe, expect, test } from 'bun:test'
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import React from 'react'
 import ContentEngine from '../src/ContentEngine'
 import { AuthProvider } from '../src/auth'
 import { roleFromToken } from '../src/roles'
+
+// `flushEffects` waits for React's microtask queue + a tick of
+// requestAnimationFrame so that updates from query resolution,
+// async state setters, and useEffect callbacks all settle inside
+// a single `act()` boundary. Without this, React 18's concurrent
+// renderer warns that "an update to X was not wrapped in act()".
+async function flushEffects() {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 0))
+  })
+}
 
 function fakeJwt(payload: object): string {
   const b64 = (o: object) => btoa(JSON.stringify(o)).replace(/=+$/, '')
@@ -46,12 +57,16 @@ function makeWrapper() {
 async function renderAs(role: 'viewer' | 'editor' | 'approver') {
   localStorage.setItem('ap_token', fakeJwt({ sub: 't@t', role }))
   const Wrapper = makeWrapper()
-  render(
-    <Wrapper>
-      <ContentEngine />
-    </Wrapper>,
-  )
-  await new Promise((r) => setTimeout(r, 50)) // let queries settle
+  let result: any
+  await act(async () => {
+    result = render(
+      <Wrapper>
+        <ContentEngine />
+      </Wrapper>,
+    )
+  })
+  await flushEffects()
+  return result
 }
 
 describe('ContentEngine RBAC UI', () => {
@@ -71,8 +86,10 @@ describe('ContentEngine RBAC UI', () => {
 
   test('switching to social tab shows social panel', async () => {
     await renderAs('approver')
-    ;(screen.getByTestId('tab-social') as HTMLElement).click()
-    await new Promise((r) => setTimeout(r, 50))
+    await act(async () => {
+      (screen.getByTestId('tab-social') as HTMLElement).click()
+    })
+    await flushEffects()
     expect(screen.getByTestId('social-tab')).toBeTruthy()
     expect(screen.queryByTestId('articles-tab')).toBeNull()
   })
@@ -130,21 +147,29 @@ describe('ContentEngine RBAC UI', () => {
 
   test('signed-out state shows auth bar; token sets role badge', async () => {
     const Wrapper = makeWrapper()
-    render(
-      <Wrapper>
-        <ContentEngine />
-      </Wrapper>,
-    )
+    let first: any
+    await act(async () => {
+      first = render(
+        <Wrapper>
+          <ContentEngine />
+        </Wrapper>,
+      )
+    })
     expect(screen.getByTestId('auth-dev-signin')).toBeTruthy()
+    await act(async () => {
+      first.unmount()
+    })
     cleanup()
 
     localStorage.setItem('ap_token', fakeJwt({ sub: 'x@x', role: 'editor' }))
-    render(
-      <Wrapper>
-        <ContentEngine />
-      </Wrapper>,
-    )
-    await new Promise((r) => setTimeout(r, 30))
+    await act(async () => {
+      render(
+        <Wrapper>
+          <ContentEngine />
+        </Wrapper>,
+      )
+    })
+    await flushEffects()
     expect(screen.getByTestId('role-badge').textContent).toBe('editor')
     expect(roleFromToken(localStorage.getItem('ap_token')!)).toBe('editor')
   })
