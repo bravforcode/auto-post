@@ -125,7 +125,24 @@ def main() -> int:
     parser.add_argument("--post", help="post this text to the FB page")
     parser.add_argument("--ads", action="store_true", help="build ad campaign")
     parser.add_argument("--live", action="store_true", help="actually launch (spends money)")
+    # Confirmation gate: --ads --live spends real money. Require an
+    # explicit --yes (or set META_POSTER_CONFIRM_LIVE=1 in CI) so a cron
+    # job that forgets to pass --yes fails closed instead of launching
+    # an unintended campaign.
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirm --live actions (required for any non-dry-run)",
+    )
     args = parser.parse_args()
+
+    if args.live and not args.yes and not os.environ.get("META_POSTER_CONFIRM_LIVE"):
+        print(
+            "REFUSED: --live requires --yes or META_POSTER_CONFIRM_LIVE=1. "
+            "Re-run with --yes to confirm (this call spends real money).",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.post:
         result = post_to_page(args.post)

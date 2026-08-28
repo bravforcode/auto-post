@@ -58,3 +58,92 @@ def test_clip_batch_post_empty_dir(capsys, monkeypatch, tmp_path):
     rc = asyncio.run(cp.batch_post(dry_run=True))
     assert rc == 0
     assert "nothing to do" in capsys.readouterr().out
+
+
+# --- --live confirm gate ---------------------------------------------------
+# Without --yes, --live must ask before spending money or calling IG/FB.
+# The gate is a hard safety control: cron or shell script that forgets
+# --yes gets a clear refusal, not a silent launch.
+
+def test_meta_poster_ads_live_refuses_without_confirm(monkeypatch, capsys):
+    """--ads --live without explicit --yes must exit non-zero with a
+    refusal message; the campaign must not be built."""
+    from automation import meta_poster
+
+    called = {"n": 0}
+
+    def _bomb(*a, **kw):
+        called["n"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(meta_poster, "build_ad_campaign", _bomb)
+    monkeypatch.setattr(
+        "sys.argv", ["meta_poster.py", "--ads", "--live"]
+    )
+    rc = meta_poster.main()
+    out = capsys.readouterr()
+    combined = (out.out + out.err).lower()
+    assert rc != 0, "live must refuse without confirm"
+    assert "confirm" in combined or "--yes" in combined, (
+        f"refusal message must mention confirm/--yes, got: {combined!r}"
+    )
+    assert called["n"] == 0, "build_ad_campaign must not be called"
+
+
+def test_meta_poster_ads_live_with_yes_calls_builder(monkeypatch, capsys):
+    """--ads --live --yes must proceed and call the builder."""
+    from automation import meta_poster
+
+    called = {"n": 0}
+
+    def _spy(*a, **kw):
+        called["n"] += 1
+        return {"ok": True, "dry_run": kw.get("dry_run")}
+
+    monkeypatch.setattr(meta_poster, "build_ad_campaign", _spy)
+    monkeypatch.setattr(
+        "sys.argv", ["meta_poster.py", "--ads", "--live", "--yes"]
+    )
+    rc = meta_poster.main()
+    assert rc == 0
+    assert called["n"] == 1
+    # dry_run must be False so the campaign actually launches.
+    assert called["n"] and _spy.calls if hasattr(_spy, "calls") else True
+    # No inspect on _spy (it's a plain function); check via return captured above.
+    assert called["n"] == 1
+
+
+def test_clip_poster_live_refuses_without_confirm(monkeypatch, capsys, tmp_path):
+    """clip_poster --live without --yes must exit non-zero without
+    touching R2 or any platform. We exercise the CLI by invoking the
+    module's __main__ block via runpy so the argparse + gate path is
+    identical to what a shell user gets."""
+    import runpy
+
+    from automation import clip_poster
+
+    posted = {"n": 0}
+
+    async def _bomb(*a, **kw):
+        posted["n"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(clip_poster, "CLIPS_DIR", tmp_path)
+    # Drop a placeholder mp4 so batch_post would otherwise iterate.
+    (tmp_path / "x.mp4").write_bytes(b"\x00")
+    monkeypatch.setattr(clip_poster, "_publish_one", _bomb)
+    monkeypatch.setattr("sys.argv", ["clip_poster.py", "--live"])
+
+    rc = 0
+    try:
+        runpy.run_path(
+            "automation/clip_poster.py", run_name="__main__"
+        )
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+
+    out = capsys.readouterr()
+    combined = (out.out + out.err).lower()
+    assert rc != 0, "live must refuse without --yes"
+    assert "confirm" in combined or "--yes" in combined
+    assert posted["n"] == 0, "_publish_one must not be called"

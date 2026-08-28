@@ -15,6 +15,7 @@ META_PAGE_TOKEN + IG_USER_ID (IG).
 """
 import asyncio
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -100,5 +101,17 @@ if __name__ == "__main__":
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--live", action="store_true", help="actually publish")
+    ap.add_argument(
+        "--yes",
+        action="store_true",
+        help="confirm --live uploads to R2 and posts to IG/FB",
+    )
     args = ap.parse_args()
+    if args.live and not args.yes and not os.environ.get("CLIP_POSTER_CONFIRM_LIVE"):
+        print(
+            "REFUSED: --live requires --yes or CLIP_POSTER_CONFIRM_LIVE=1. "
+            "Re-run with --yes to confirm (this call uploads and posts).",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     sys.exit(asyncio.run(batch_post(dry_run=not args.live)))
