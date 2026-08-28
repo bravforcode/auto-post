@@ -138,7 +138,11 @@ async def create_social_post(request: Request, db: DbSession, payload: SocialPos
 
 @social_router.patch("/posts/{post_id}/approve", response_model=SocialPostOut)
 async def approve_social_post(request: Request, post_id: UUID, db: DbSession, user: ApproverUser) -> SocialPostOut:
-    row = await db.get(SocialPost, str(post_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(SocialPost).where(SocialPost.id == str(post_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(SocialPost.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Social post not found")
     if row.status not in ("pending", "draft", "review"):
@@ -154,7 +158,11 @@ async def approve_social_post(request: Request, post_id: UUID, db: DbSession, us
 
 @social_router.post("/posts/{post_id}/publish", status_code=202)
 async def publish_social_post(request: Request, post_id: UUID, db: DbSession, user: ApproverUser) -> dict:
-    row = await db.get(SocialPost, str(post_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(SocialPost).where(SocialPost.id == str(post_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(SocialPost.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Social post not found")
     if row.status != "approved":
@@ -208,7 +216,11 @@ async def create_reel(request: Request, db: DbSession, payload: ReelCreate, user
 
 @reels_router.patch("/{reel_id}/approve", response_model=ReelOut)
 async def approve_reel(request: Request, reel_id: UUID, db: DbSession, user: ApproverUser) -> ReelOut:
-    row = await db.get(ReelQueueItem, str(reel_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(ReelQueueItem).where(ReelQueueItem.id == str(reel_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(ReelQueueItem.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Reel not found")
     if row.status != "pending":
@@ -223,7 +235,11 @@ async def approve_reel(request: Request, reel_id: UUID, db: DbSession, user: App
 
 @reels_router.post("/{reel_id}/publish", status_code=202)
 async def publish_reel(request: Request, reel_id: UUID, db: DbSession, user: ApproverUser) -> dict:
-    row = await db.get(ReelQueueItem, str(reel_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(ReelQueueItem).where(ReelQueueItem.id == str(reel_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(ReelQueueItem.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Reel not found")
     if row.status != "ready":

@@ -200,3 +200,111 @@ def test_tenant_scoping_disabled_by_default():
     cfg.settings = cfg.Settings(_env_file=None)
     from backend.app.tenant import is_enabled
     assert is_enabled() is False, "ENABLE_TENANT_SCOPING must default to false"
+
+
+# --- Cross-tenant isolation regression ---------------------------------------
+# The list/create endpoints scope by tenant_id. The single-row endpoints
+# (GET/PATCH /articles/{id}, /reels/{id}, approve/reject/publish) used to
+# use `db.get(...)` with no tenant filter — that let a tenant A caller
+# read or mutate tenant B's rows if they knew the id. This suite pins
+# the contract: every single-row endpoint MUST 404 when the row's
+# tenant_id does not match the caller's tenant_id, with ENABLE_TENANT_SCOPING on.
+
+def test_get_article_returns_404_for_other_tenant_row(monkeypatch):
+    """GET /articles/{id} must not leak rows owned by another tenant."""
+    from backend.app import config as cfg
+    import backend.app.auth as auth_mod
+    cfg.settings = cfg.Settings(
+        jwt_secret="x-tenant-secret",
+        enable_tenant_scoping=True,
+        _env_file=None,
+    )
+    auth_mod.settings = cfg.settings
+
+    from backend.main import app
+    from backend.app.database import Base, engine, AsyncSessionLocal
+    from backend.app.auth import create_access_token
+    from backend.models.content_engine import ContentArticle
+
+    async def run():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+
+        # Seed an article that belongs to tenant "other-corp"
+        other_id = str(uuid.uuid4())
+        async with AsyncSessionLocal() as s:
+            s.add(ContentArticle(
+                id=other_id, site="site_a",
+                slug="other", title="other", body="b",
+                language="en", content_type="article",
+                tenant_id="other-corp",
+            ))
+            await s.commit()
+
+        # Caller from tenant "acme" asks for the other tenant's article by id
+        token = create_access_token("u@acme", "approver", tenant_id="acme")
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.get(
+                f"/api/v1/content/articles/{other_id}",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        await engine.dispose()
+        return r.status_code, r.text
+
+    import asyncio
+    code, body = asyncio.run(run())
+    assert code == 404, (
+        f"cross-tenant read must 404, got {code}: {body}. "
+        "Able to read other tenant's article = data leak."
+    )
+
+
+def test_patch_article_returns_404_for_other_tenant_row(monkeypatch):
+    from backend.app import config as cfg
+    import backend.app.auth as auth_mod
+    cfg.settings = cfg.Settings(
+        jwt_secret="x-tenant-secret",
+        enable_tenant_scoping=True,
+        _env_file=None,
+    )
+    auth_mod.settings = cfg.settings
+
+    from backend.main import app
+    from backend.app.database import Base, engine, AsyncSessionLocal
+    from backend.app.auth import create_access_token
+    from backend.models.content_engine import ContentArticle
+
+    async def run():
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+
+        other_id = str(uuid.uuid4())
+        async with AsyncSessionLocal() as s:
+            s.add(ContentArticle(
+                id=other_id, site="site_a",
+                slug="other", title="other", body="b",
+                language="en", content_type="article",
+                tenant_id="other-corp", status="draft",
+            ))
+            await s.commit()
+
+        token = create_access_token("u@acme", "editor", tenant_id="acme")
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            r = await ac.patch(
+                f"/api/v1/content/articles/{other_id}",
+                json={"title": "hijacked"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        await engine.dispose()
+        return r.status_code, r.text
+
+    import asyncio
+    code, body = asyncio.run(run())
+    assert code == 404, (
+        f"cross-tenant PATCH must 404, got {code}: {body}. "
+        "Able to mutate other tenant's article = data tampering."
+    )

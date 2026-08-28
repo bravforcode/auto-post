@@ -205,8 +205,15 @@ async def create_article(request: Request, db: DbSession, payload: ContentArticl
 
 
 @router.get("/articles/{article_id}", response_model=ContentArticleOut)
-async def get_article(article_id: UUID, db: DbSession) -> ContentArticleOut:
-    row = await db.get(ContentArticle, str(article_id))
+async def get_article(article_id: UUID, db: DbSession, user: Principal = Depends(get_current_user_from_token)) -> ContentArticleOut:
+    # Tenant isolation: a caller from tenant A must not read tenant B's
+    # article. We use scoped_query's tenant filter via from_statement on
+    # the same model: filter the row by id AND tenant_id in one query.
+    from backend.app.tenant import is_enabled
+    stmt = select(ContentArticle).where(ContentArticle.id == str(article_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(ContentArticle.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     return ContentArticleOut.model_validate(row)
@@ -214,7 +221,11 @@ async def get_article(article_id: UUID, db: DbSession) -> ContentArticleOut:
 
 @router.patch("/articles/{article_id}", response_model=ContentArticleOut)
 async def patch_article(request: Request, article_id: UUID, db: DbSession, payload: ContentArticlePatch, user: EditorUser) -> ContentArticleOut:
-    row = await db.get(ContentArticle, str(article_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(ContentArticle).where(ContentArticle.id == str(article_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(ContentArticle.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     for field, value in payload.model_dump(exclude_unset=True).items():
@@ -233,7 +244,11 @@ async def approve_article(
     current_user: ApproverUser,
     payload: ApproveArticlePayload | None = None,
 ) -> ContentArticleOut:
-    row = await db.get(ContentArticle, str(article_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(ContentArticle).where(ContentArticle.id == str(article_id))
+    if is_enabled() and getattr(current_user, "tenant_id", None):
+        stmt = stmt.where(ContentArticle.tenant_id == current_user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     # Spec §2.3: only draft|review -> approved
@@ -268,7 +283,11 @@ async def reject_article(
     # Spec §4 validation: review_notes required on reject
     if not payload or not payload.review_notes:
         raise HTTPException(status_code=400, detail="review_notes is required on reject")
-    row = await db.get(ContentArticle, str(article_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(ContentArticle).where(ContentArticle.id == str(article_id))
+    if is_enabled() and getattr(current_user, "tenant_id", None):
+        stmt = stmt.where(ContentArticle.tenant_id == current_user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     from_status = row.status
@@ -292,7 +311,11 @@ async def reject_article(
 
 @router.post("/articles/{article_id}/publish", response_model=ContentArticleOut)
 async def publish_article(request: Request, article_id: UUID, db: DbSession, current_user: ApproverUser) -> ContentArticleOut:
-    row = await db.get(ContentArticle, str(article_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(ContentArticle).where(ContentArticle.id == str(article_id))
+    if is_enabled() and getattr(current_user, "tenant_id", None):
+        stmt = stmt.where(ContentArticle.tenant_id == current_user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     # Security Fix: removed 'draft' — article MUST be approved first to prevent bypass
@@ -349,8 +372,12 @@ async def create_affiliate_program(
 
 
 @router.get("/affiliate-programs/{program_id}", response_model=AffiliateProgramOut)
-async def get_affiliate_program(program_id: UUID, db: DbSession) -> AffiliateProgramOut:
-    row = await db.get(AffiliateProgram, str(program_id))
+async def get_affiliate_program(program_id: UUID, db: DbSession, user: Principal = Depends(get_current_user_from_token)) -> AffiliateProgramOut:
+    from backend.app.tenant import is_enabled
+    stmt = select(AffiliateProgram).where(AffiliateProgram.id == str(program_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(AffiliateProgram.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Affiliate program not found")
     return AffiliateProgramOut.model_validate(row)
@@ -360,7 +387,11 @@ async def get_affiliate_program(program_id: UUID, db: DbSession) -> AffiliatePro
 async def patch_affiliate_program(
     request: Request, program_id: UUID, db: DbSession, payload: AffiliateProgramPatch, user: EditorUser
 ) -> AffiliateProgramOut:
-    row = await db.get(AffiliateProgram, str(program_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(AffiliateProgram).where(AffiliateProgram.id == str(program_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(AffiliateProgram.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Affiliate program not found")
     for field, value in payload.model_dump(exclude_unset=True).items():
@@ -372,7 +403,11 @@ async def patch_affiliate_program(
 
 @router.delete("/affiliate-programs/{program_id}", status_code=204)
 async def delete_affiliate_program(request: Request, program_id: UUID, db: DbSession, user: ApproverUser) -> None:
-    row = await db.get(AffiliateProgram, str(program_id))
+    from backend.app.tenant import is_enabled
+    stmt = select(AffiliateProgram).where(AffiliateProgram.id == str(program_id))
+    if is_enabled() and getattr(user, "tenant_id", None):
+        stmt = stmt.where(AffiliateProgram.tenant_id == user.tenant_id)
+    row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Affiliate program not found")
     await db.delete(row)
