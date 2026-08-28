@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     # this in the per-worker env.
     ai_daily_cap_usd: float = 5.0
 
+    # --- OpenTelemetry tracing ---
+    # Set OTEL_ENABLED=true in production to wire up the OTLP exporter.
+    # Tests and dev leave it off so no network calls are made.
+    otel_enabled: bool = False
+    otel_service_name: str = "auto-post"
+
     # --- Meta (unified naming — automation/ + agents both use these) ---
     meta_page_token: str = ""
     meta_page_id: str = ""

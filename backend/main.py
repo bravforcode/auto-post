@@ -109,6 +109,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# OpenTelemetry: opt-in. When OTEL_ENABLED=true the SDK wires up the
+# OTLP exporter + auto-instruments FastAPI, SQLAlchemy, httpx. When
+# disabled (default) this is a no-op. The init is idempotent — safe
+# to call from Celery worker boot too. We only call init_tracing()
+# here; the test suite re-imports this module and the call would
+# otherwise flip `_initialized=True` for the rest of the session.
+from backend.app import tracing as _tracing
+if not _tracing._initialized:
+    _tracing.init_tracing()
+
 # Auto-record request count + duration on every endpoint.
 install_middleware(app)
 
