@@ -4,7 +4,7 @@
 
 - **Title:** Auto-Post API  
 - **Version:** 1.0.0-standalone  
-- **Paths:** 27
+- **Paths:** 29
 
 ## Authentication
 
@@ -31,6 +31,8 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 
 | Method | Path | Auth | Request body | Success codes | Response schema |
 |---|---|---|---|---|---|
+| `POST` | `/api/v1/auth/logout` | public | `—` | 200 | `—` |
+| `POST` | `/api/v1/auth/revoke` | public | `—` | 200 | `—` |
 | `POST` | `/api/v1/auth/token` | public | `TokenRequest` | 200, 422 | `HTTPValidationError` |
 | `POST` | `/api/v1/csrf` | public | `—` | 200 | `—` |
 | `GET` | `/healthz` | public | `—` | 200 | `—` |

@@ -2340,6 +2340,48 @@
         }
       }
     },
+    "/api/v1/auth/logout": {
+      "post": {
+        "summary": "Revoke Token",
+        "description": "Revoke the Bearer token that the caller is currently using.\n\nThe revoked jti is stored in Redis with a TTL equal to the token's\nremaining lifetime, so a leaked token cannot be reused until it\nnaturally expires. Falls back to an in-memory set when Redis is\nunavailable (single-process dev / test). The endpoint itself\nrequires a valid (not yet revoked) Bearer token \u2014 anonymous\ncallers cannot revoke arbitrary JTIs.\n\nReturns {\"revoked\": true, \"jti\": \"...\"} on success.\nIdempotent: revoking an already-revoked token is still 200.",
+        "operationId": "revoke_token_api_v1_auth_logout_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Revoke Token Api V1 Auth Logout Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/auth/revoke": {
+      "post": {
+        "summary": "Revoke Token",
+        "description": "Revoke the Bearer token that the caller is currently using.\n\nThe revoked jti is stored in Redis with a TTL equal to the token's\nremaining lifetime, so a leaked token cannot be reused until it\nnaturally expires. Falls back to an in-memory set when Redis is\nunavailable (single-process dev / test). The endpoint itself\nrequires a valid (not yet revoked) Bearer token \u2014 anonymous\ncallers cannot revoke arbitrary JTIs.\n\nReturns {\"revoked\": true, \"jti\": \"...\"} on success.\nIdempotent: revoking an already-revoked token is still 200.",
+        "operationId": "revoke_token_api_v1_auth_revoke_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Revoke Token Api V1 Auth Revoke Post"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/csrf": {
       "post": {
         "summary": "Csrf Token",
