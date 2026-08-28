@@ -126,3 +126,71 @@ at 07:00. Rerun manually to see the actual error:
 ```powershell
 python automation\trend_scout.py --region TH
 ```
+
+---
+
+## 7. `--live` automation script refused
+
+**Symptom:** `python automation/meta_poster.py --ads --live` exits 2 with
+`REFUSED: --live requires --yes or META_POSTER_CONFIRM_LIVE=1.`
+Same shape for `clip_poster.py --live` (env: `CLIP_POSTER_CONFIRM_LIVE=1`).
+
+**Cause:** The confirm gate added in commit `1c27972` requires either
+`--yes` on the CLI or the matching env var. This is intentional: `--live`
+spends real money (Meta ads) or calls IG/FB (clip_poster). A typo on a
+cron job should fail closed, not launch an unintended campaign.
+
+**Fix (one-time human confirmation):**
+
+```powershell
+# In a watched terminal — the user must type --yes themselves
+python automation\meta_poster.py --ads --live --yes
+python automation\clip_poster.py --live --yes
+```
+
+**Fix (CI / scheduled task — env var is fine):**
+
+```powershell
+# In the CI secret or the scheduled task's env block:
+$env:META_POSTER_CONFIRM_LIVE = "1"
+$env:CLIP_POSTER_CONFIRM_LIVE = "1"
+```
+
+If you do NOT set the env var and DO pass `--yes`, the script still
+runs (the flag wins over absence of the env). This is by design so a
+human running the script by hand can confirm ad-hoc without changing
+the env. The env is for non-interactive (CI / cron) automation only.
+
+---
+
+## 8. ENABLE_TENANT_SCOPING silently leaking rows
+
+**Symptom:** With `ENABLE_TENANT_SCOPING=true` in `.env`, the
+`/api/v1/content/*` and `/api/v1/social/*` endpoints return rows that
+should not be visible to the caller's tenant. Or the app starts
+logging: `[tenant] WARNING: ENABLE_TENANT_SCOPING=true but JWT_SECRET
+is empty (open-dev mode)…`
+
+**Cause:** The tenant filter only applies when the principal has a
+non-null `tenant_id`. In open-dev auth (`JWT_SECRET=""`), the implicit
+principal has `tenant_id=None` and `scoped_query` short-circuits to
+"no filter". Locally that's the intended single-tenant dev experience;
+in any other environment it is a data-leak footgun.
+
+**Fix:**
+
+- **Local dev single-tenant:** leave `ENABLE_TENANT_SCOPING` unset /
+  false. Default is `false`; the helpers are no-ops.
+- **Local dev multi-tenant:** set both `JWT_SECRET` (anything) and
+  `ENABLE_TENANT_SCOPING=true`. Open-dev only happens with the
+  explicit `JWT_SECRET=""` combination, which the warning pins.
+- **Prod:** set `JWT_SECRET` from a secret manager, mint real tokens
+  with a `tenant_id` claim via `create_access_token(email, role,
+  tenant_id=...)`, and set `ENABLE_TENANT_SCOPING=true`. Every
+  request goes through `get_current_user_from_token` which extracts
+  the claim; the helpers apply the filter; cross-tenant reads return
+  404 (see test cases in `tests/test_multi_tenancy.py`).
+
+If the warning appears in prod logs, the deployment is misconfigured
+and the operator should treat it as a P0 incident — the flag is on
+but isolation is silently disabled.
