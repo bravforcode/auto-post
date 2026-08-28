@@ -394,23 +394,14 @@ def test_run_daily_with_zero_ai_cap_falls_back_to_templated_no_post(monkeypatch,
 
 
 # ── 4: --ads without --live stays PAUSED — pin the confirm gate ──────────
-
-def test_run_daily_never_passes_live_to_meta_poster(monkeypatch):
-    """The single failure mode that spends money is run_daily
-    accidentally calling `meta_poster.py --ads --live`. This test
-    reads run_daily.py source and asserts it never appends --live
-    in the subprocess call. Cheap regression check that survives
-    refactors because the assertion targets a contract, not a
-    specific line number."""
-    src = (ROOT / "automation" / "run_daily.py").read_text(encoding="utf-8")
-    # No line in the subprocess.run for --ads should include --live
-    # in the args list. The comment above the call says "DRY-RUN/paused".
-    for i, line in enumerate(src.splitlines(), 1):
-        if "meta_poster.py" in line and "--ads" in line:
-            assert "--live" not in line, (
-                f"run_daily.py:{i} must not pass --live to meta_poster.py — "
-                f"dry-run is the contract. offending line: {line!r}"
-            )
+# Replaced by tests/test_automation_confirm_gates.py which actually
+# spawns each script as a subprocess and asserts on the gate's
+# exit code + stderr. The source-text check we used to have here
+# (test_run_daily_never_passes_live_to_meta_poster) was brittle:
+# any refactor that moved the subprocess call out of run_daily.py
+# or split the args across variables would fail it even when the
+# contract still held. Behavioral pin in test_automation_confirm_gates
+# is refactor-safe.
 
 
 # ── 5: run_daily writes a daily-*.json every run ─────────────────────────
