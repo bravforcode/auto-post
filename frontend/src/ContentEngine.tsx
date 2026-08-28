@@ -23,7 +23,7 @@ function LocaleSwitcher() {
       onChange={(e) => setLocale(e.target.value as Locale)}
       data-testid="locale-switcher"
       aria-label="Language"
-      className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
+      className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-700 dark:hover:bg-gray-700"
     >
       {LOCALES.map((l) => (
         <option key={l} value={l}>
@@ -52,7 +52,7 @@ function AuthBar() {
         <button
           onClick={signOut}
           data-testid="sign-out"
-          className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700"
+          className="flex items-center gap-1 rounded-lg border px-2 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700"
         >
           <LogOut size={12} /> {t('auth.signout')}
         </button>
@@ -73,6 +73,7 @@ function AuthBar() {
         value={pick}
         onChange={(e) => setPick(e.target.value as Role)}
         data-testid="auth-role"
+        aria-label={t('auth.role.placeholder')}
         className="rounded-lg border px-2 py-1 text-xs dark:border-gray-600 dark:bg-gray-700 dark:text-white"
       >
         {ROLES.map((r) => (
@@ -88,7 +89,7 @@ function AuthBar() {
       >
         {t('auth.signin.dev')}
       </button>
-      <span className="text-xs text-gray-400">{t('auth.or')}</span>
+      <span className="text-xs text-gray-600">{t('auth.or')}</span>
       <input
         value={paste}
         onChange={(e) => setPaste(e.target.value)}
@@ -99,11 +100,11 @@ function AuthBar() {
       <button
         onClick={() => paste && signInPaste(paste)}
         data-testid="auth-paste-submit"
-        className="rounded-lg border px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700"
+        className="rounded-lg border px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-700 dark:hover:bg-gray-700"
       >
         {t('auth.signin.paste')}
       </button>
-      {err && <span className="text-xs text-red-500">{err}</span>}
+      {err && <span className="text-xs text-red-600">{err}</span>}
     </div>
   )
 }
@@ -125,7 +126,7 @@ export default function ContentEngine() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">{t('app.title')}</h1>
-          <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
+          <p className="mt-1 text-sm text-gray-600 dark:text-gray-600">
             {t('app.subtitle')}
           </p>
         </div>
@@ -136,18 +137,26 @@ export default function ContentEngine() {
         </div>
       </div>
 
-      <div className="ap-tabbar flex gap-1 overflow-x-auto rounded-xl border bg-white p-1 shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="tab-bar">
+      <div
+        className="ap-tabbar flex gap-1 overflow-x-auto rounded-xl border bg-white p-1 shadow-sm dark:border-gray-700 dark:bg-gray-800"
+        data-testid="tab-bar"
+        role="tablist"
+        aria-label={t('app.title')}
+      >
         {tabs.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
             onClick={() => setTab(key)}
             data-testid={`tab-${key}`}
+            id={`tab-${key}`}
             aria-selected={tab === key}
+            aria-controls={`tabpanel-${key}`}
             role="tab"
+            tabIndex={tab === key ? 0 : -1}
             className={`flex items-center gap-1.5 rounded-lg px-4 py-2 text-sm font-medium transition ${
               tab === key
                 ? 'bg-blue-600 text-white'
-                : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700'
+                : 'text-gray-600 hover:bg-gray-100 dark:text-gray-700 dark:hover:bg-gray-700'
             }`}
           >
             <Icon size={14} /> {label}
@@ -155,9 +164,30 @@ export default function ContentEngine() {
         ))}
       </div>
 
-      {tab === 'articles' && <ArticlesTab />}
-      {tab === 'social' && <SocialTab />}
-      {tab === 'reels' && <ReelsTab />}
+      <div
+        role="tabpanel"
+        id={`tabpanel-articles`}
+        aria-labelledby="tab-articles"
+        hidden={tab !== 'articles'}
+      >
+        {tab === 'articles' && <ArticlesTab />}
+      </div>
+      <div
+        role="tabpanel"
+        id={`tabpanel-social`}
+        aria-labelledby="tab-social"
+        hidden={tab !== 'social'}
+      >
+        {tab === 'social' && <SocialTab />}
+      </div>
+      <div
+        role="tabpanel"
+        id={`tabpanel-reels`}
+        aria-labelledby="tab-reels"
+        hidden={tab !== 'reels'}
+      >
+        {tab === 'reels' && <ReelsTab />}
+      </div>
     </div>
   )
 }
