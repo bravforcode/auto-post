@@ -1,0 +1,6 @@
+Contact: mailto:security@bravforcode.com
+Expires: 2027-08-28T00:00:00.000Z
+Acknowledgments: https://github.com/bravforcode/auto-post/security
+Preferred-Languages: en, th
+Canonical: https://vibescity.live/.well-known/security.txt
+

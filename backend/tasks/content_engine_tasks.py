@@ -452,6 +452,7 @@ async def _publish_social(post_id: str) -> dict[str, Any]:
         row = await session.get(SocialPost, post_id)
         if row is None:
             return {"status": "error", "reason": "social_post not found"}
+        _enforce_tenant_access(row, "publish_social")
         if row.status != "approved":
             raise ValueError(f"SocialPost must be approved before publishing (current: '{row.status}')")
         if row.channel == "facebook":
@@ -507,6 +508,7 @@ async def _publish_reel(reel_id: str) -> dict[str, Any]:
         row = await session.get(ReelQueueItem, reel_id)
         if row is None:
             return {"status": "error", "reason": "reel not found"}
+        _enforce_tenant_access(row, "publish_reel")
         if row.status not in ("pending", "ready", "failed"):
             # 'failed' allowed: skip-if-done legs make partial failures resumable
             raise ValueError(f"Reel not publishable (current: '{row.status}')")

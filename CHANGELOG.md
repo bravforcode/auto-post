@@ -78,11 +78,23 @@ shows up.
   flips after clicking Approve.
 
 ### Tests
-- 174 → 183 pytest pass (added: rate limit, CSRF/CORS, audit retention,
-  multi-tenancy scoping, R2 scaffold, observability wiring, real
-  counts, i18n, metrics wiring)
-- 21/21 bun test pass (added: i18n translate)
+- 174 → 235 pytest pass (added: rate limit, CSRF/CORS, audit retention,
+  multi-tenancy scoping (Celery cross-tenant), R2 scaffold, observability,
+  real counts, i18n, metrics wiring, slowapi headers, AI cost guard,
+  alembic 0001 explicit DDL, DR backup, check_secrets_rotation)
+- 24 bun test pass (added: i18n translate, code-split, act wrappers)
 - 8/8 smoke-automation pass (added: --live refuses without --yes)
+
+### Deploy
+- **Vercel frontend** `https://vibescity.live` (Vite `bun run build` → `dist`, `vercel.json` framework vite)
+- **Backend wiring** `VITE_API_BASE` env support in `src/api.ts` + `frontend/vercel.json` ready for `https://auto-post-api.onrender.com` rewrites
+- **Mobile** Capacitor 6 scaffold (`capacitor.config.ts`, `mobile/README.md`, `mobile:build/sync` scripts)
+- **Live probe** `scripts/live_probe.py --all --live --json` for R2/TikTok/Meta/OpenAI
+
+### Security (follow-ups)
+- **Tenant isolation in workers** — `_enforce_tenant_access` in `_publish_social`/`_publish_reel` (fail-closed when `ENABLE_TENANT_SCOPING=true`)
+- **`/.well-known/security.txt`** — `Contact: security@bravforcode.com`, canonical `https://vibescity.live/.well-known/security.txt`
+- **Loop fixes** — `get_optional_user` await, Redis loop-aware factory, healthz 404 skip, docker tmpfs sqlite
 
 ## [0.2.0] — 2026-08-25
 
