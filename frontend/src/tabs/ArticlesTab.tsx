@@ -66,15 +66,15 @@ function ArticlePreviewModal({
         <div className="flex items-start justify-between border-b p-4 dark:border-gray-700">
           <div>
             <h3 className="font-semibold text-gray-900 dark:text-white">{article.title}</h3>
-            <p className="text-xs text-gray-500 dark:text-gray-400">
+            <p className="text-xs text-gray-600 dark:text-gray-600">
               {article.site} · {article.content_type} · {article.word_count ?? '—'} words
             </p>
           </div>
-          <button onClick={onClose} aria-label="close" className="text-gray-400 hover:text-gray-600">
+          <button onClick={onClose} aria-label="close" className="text-gray-600 hover:text-gray-600">
             <XCircle size={18} />
           </button>
         </div>
-        <div className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap p-4 text-sm text-gray-700 dark:text-gray-300">
+        <div className="max-h-[60vh] overflow-y-auto whitespace-pre-wrap p-4 text-sm text-gray-700 dark:text-gray-700">
           {article.body}
         </div>
         <div className="flex justify-end gap-2 border-t p-4 dark:border-gray-700">
@@ -253,7 +253,7 @@ export default function ArticlesTab() {
                   <Icon size={20} />
                 </div>
                 <div>
-                  <p className="text-xs font-medium text-gray-500 dark:text-gray-400">{card.label}</p>
+                  <p className="text-xs font-medium text-gray-600 dark:text-gray-600">{card.label}</p>
                   <p className="mt-0.5 text-2xl font-bold text-gray-900 dark:text-white">
                     {statsLoading ? '—' : card.value}
                   </p>
@@ -268,7 +268,7 @@ export default function ArticlesTab() {
       <section className="rounded-xl border bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="draft-queue">
         <div className="flex items-center justify-between border-b p-4 dark:border-gray-700">
           <h2 className="font-semibold text-gray-900 dark:text-white">
-            Pending Review <span className="ml-2 text-gray-400">({drafts?.total ?? 0})</span>
+            Pending Review <span className="ml-2 text-gray-600">({drafts?.total ?? 0})</span>
           </h2>
           {(stats?.pending_review ?? 0) > 0 && (
             <span className="flex items-center gap-2 rounded-full bg-amber-50 px-3 py-1.5 text-sm font-medium text-amber-700 dark:bg-amber-900/20 dark:text-amber-400">
@@ -277,18 +277,18 @@ export default function ArticlesTab() {
           )}
         </div>
         {draftsLoading ? (
-          <div className="p-8 text-center text-sm text-gray-400">Loading drafts…</div>
+          <div className="p-8 text-center text-sm text-gray-600">Loading drafts…</div>
         ) : !drafts?.items?.length ? (
-          <div className="p-8 text-center text-sm text-gray-400">No drafts pending review. Pipeline is clear ✓</div>
+          <div className="p-8 text-center text-sm text-gray-600">No drafts pending review. Pipeline is clear ✓</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="ap-table w-full text-sm">
               <thead className="bg-gray-50 dark:bg-gray-700/50">
                 <tr>
-                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Title</th>
-                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Site</th>
-                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Words</th>
-                  <th className="px-4 py-3 text-right font-medium text-gray-600 dark:text-gray-300">Actions</th>
+                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-700">Title</th>
+                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-700">Site</th>
+                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-700">Words</th>
+                  <th className="px-4 py-3 text-right font-medium text-gray-600 dark:text-gray-700">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y dark:divide-gray-700">
@@ -296,12 +296,12 @@ export default function ArticlesTab() {
                   <tr key={a.id} tabIndex={0} data-testid={`draft-row-${a.id}`} onKeyDown={(e) => onDraftKey(e, a.id)} className="outline-none hover:bg-gray-50 focus-visible:bg-gray-100 dark:hover:bg-gray-700/30 dark:focus-visible:bg-gray-700/40">
                     <td data-label="Title" className="max-w-xs px-4 py-3 font-medium text-gray-900 dark:text-white">
                       <p className="truncate">{a.title}</p>
-                      <p className="text-[10px] uppercase tracking-wide text-gray-400 opacity-70">[a]pprove · [r]eject</p>
+                      <p className="text-[10px] uppercase tracking-wide text-gray-600 opacity-70">[a]pprove · [r]eject</p>
                     </td>
                     <td data-label="Site" className="px-4 py-3">
                       <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">{a.site}</span>
                     </td>
-                    <td data-label="Words" className="px-4 py-3 text-gray-500 dark:text-gray-400">{a.word_count?.toLocaleString() ?? '—'}</td>
+                    <td data-label="Words" className="px-4 py-3 text-gray-600 dark:text-gray-600">{a.word_count?.toLocaleString() ?? '—'}</td>
                     <td data-label="Actions" className="px-4 py-3 text-right">
                       {showRejectInput === a.id ? (
                         <div className="flex items-center justify-end gap-2">
@@ -320,13 +320,13 @@ export default function ArticlesTab() {
                           >
                             Confirm
                           </button>
-                          <button onClick={() => setShowRejectInput(null)} className="rounded-lg border px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700">
+                          <button onClick={() => setShowRejectInput(null)} className="rounded-lg border px-2 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700">
                             Cancel
                           </button>
                         </div>
                       ) : (
                         <div className="flex items-center justify-end gap-1.5">
-                          <button onClick={() => setPreviewArticle(a)} className="flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-300 dark:hover:bg-gray-700">
+                          <button onClick={() => setPreviewArticle(a)} className="flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:text-gray-700 dark:hover:bg-gray-700">
                             <Eye size={12} /> Preview
                           </button>
                           {can(role, 'approve') && (
@@ -366,7 +366,7 @@ export default function ArticlesTab() {
         <section className="rounded-xl border bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="approved-queue">
           <div className="border-b p-4 dark:border-gray-700">
             <h2 className="font-semibold text-gray-900 dark:text-white">
-              Approved — ready to publish <span className="ml-2 text-gray-400">({approved.total})</span>
+              Approved — ready to publish <span className="ml-2 text-gray-600">({approved.total})</span>
             </h2>
           </div>
           <div className="divide-y dark:divide-gray-700">
@@ -374,7 +374,7 @@ export default function ArticlesTab() {
               <div key={a.id} tabIndex={0} onKeyDown={(e) => onApprovedKey(e, a.id)} className="flex flex-wrap items-center justify-between gap-2 p-4 outline-none focus-visible:bg-gray-50 dark:focus-visible:bg-gray-700/30">
                 <div className="min-w-0">
                   <p className="truncate font-medium text-gray-900 dark:text-white">{a.title}</p>
-                  <p className="text-xs text-gray-400">
+                  <p className="text-xs text-gray-600">
                     <span className="mr-2 text-[10px] uppercase tracking-wide opacity-70">[p]ublish · [s]chedule</span>
                     {a.scheduled_at ? (
                       <span className="flex items-center gap-1"><Clock size={11} /> scheduled {new Date(a.scheduled_at).toLocaleString()}</span>
@@ -401,7 +401,7 @@ export default function ArticlesTab() {
                       >
                         Set
                       </button>
-                      <button onClick={() => setScheduleFor(null)} className="rounded-lg border px-2 py-1 text-xs text-gray-500 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700">
+                      <button onClick={() => setScheduleFor(null)} className="rounded-lg border px-2 py-1 text-xs text-gray-600 hover:bg-gray-100 dark:border-gray-600 dark:hover:bg-gray-700">
                         Cancel
                       </button>
                     </>
@@ -439,19 +439,19 @@ export default function ArticlesTab() {
       <section className="rounded-xl border bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="published-list">
         <div className="border-b p-4 dark:border-gray-700">
           <h2 className="font-semibold text-gray-900 dark:text-white">
-            Recently Published <span className="ml-2 text-gray-400">({published?.total ?? 0})</span>
+            Recently Published <span className="ml-2 text-gray-600">({published?.total ?? 0})</span>
           </h2>
         </div>
         {!published?.items?.length ? (
-          <div className="p-8 text-center text-sm text-gray-400">No published articles yet.</div>
+          <div className="p-8 text-center text-sm text-gray-600">No published articles yet.</div>
         ) : (
           <div className="overflow-x-auto">
             <table className="ap-table w-full text-sm">
               <thead className="bg-gray-50 dark:bg-gray-700/50">
                 <tr>
-                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Title</th>
-                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Site</th>
-                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-300">Published</th>
+                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-700">Title</th>
+                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-700">Site</th>
+                  <th className="px-4 py-3 text-left font-medium text-gray-600 dark:text-gray-700">Published</th>
                 </tr>
               </thead>
               <tbody className="divide-y dark:divide-gray-700">
@@ -461,7 +461,7 @@ export default function ArticlesTab() {
                     <td data-label="Site" className="px-4 py-3">
                       <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700 dark:bg-green-900/30 dark:text-green-300">{a.site}</span>
                     </td>
-                    <td data-label="Published" className="px-4 py-3 text-xs text-gray-400">
+                    <td data-label="Published" className="px-4 py-3 text-xs text-gray-600">
                       <div className="flex items-center gap-1"><Clock size={11} />{a.published_at ? new Date(a.published_at).toLocaleDateString() : '—'}</div>
                     </td>
                   </tr>

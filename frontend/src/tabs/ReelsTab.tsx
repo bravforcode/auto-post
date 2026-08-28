@@ -25,7 +25,7 @@ interface ReelList {
 }
 
 const statusColor: Record<string, string> = {
-  pending: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-300',
+  pending: 'bg-gray-100 text-gray-600 dark:bg-gray-700 dark:text-gray-700',
   ready: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300',
   uploading: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-300',
   published: 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300',
@@ -128,20 +128,20 @@ export default function ReelsTab() {
       <section className="rounded-xl border bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800" data-testid="reels-list">
         <div className="border-b p-4 dark:border-gray-700">
           <h2 className="font-semibold text-gray-900 dark:text-white">
-            Reels queue <span className="ml-2 text-gray-400">({data?.total ?? 0})</span>
+            Reels queue <span className="ml-2 text-gray-600">({data?.total ?? 0})</span>
           </h2>
         </div>
         {isLoading ? (
-          <div className="p-8 text-center text-sm text-gray-400">Loading…</div>
+          <div className="p-8 text-center text-sm text-gray-600">Loading…</div>
         ) : !data?.items?.length ? (
-          <div className="p-8 text-center text-sm text-gray-400">No reels queued.</div>
+          <div className="p-8 text-center text-sm text-gray-600">No reels queued.</div>
         ) : (
           <div className="divide-y dark:divide-gray-700">
             {data.items.map((r) => (
               <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 p-4">
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-sm font-medium text-gray-900 dark:text-white">{r.clip_path}</p>
-                  <p className="mt-0.5 flex items-center gap-2 text-xs text-gray-400">
+                  <p className="mt-0.5 flex items-center gap-2 text-xs text-gray-600">
                     <span className={`rounded-full px-2 py-0.5 ${statusColor[r.status] ?? statusColor.pending}`}>{r.status}</span>
                     <span className="truncate">{r.caption}</span>
                     {r.error_message && <span className="truncate text-red-400">· {r.error_message}</span>}
