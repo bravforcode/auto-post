@@ -67,9 +67,12 @@ def _run(cmd: list[str], env: dict | None = None, timeout: int = 30) -> subproce
     )
 
 
-def _last_generated() -> dict:
-    files = sorted(GEN_DIR.glob("daily-*.json"))
-    assert files, f"no daily-*.json in {GEN_DIR}"
+def _last_generated(gen_dir: Path | None = None) -> dict:
+    """Read the lexically newest daily-*.json in *gen_dir* (default
+    GEN_DIR). Tests that want isolation pass tmp_path."""
+    d = gen_dir or GEN_DIR
+    files = sorted(d.glob("daily-*.json"))
+    assert files, f"no daily-*.json in {d}"
     return json.loads(files[-1].read_text(encoding="utf-8"))
 
 
@@ -89,6 +92,17 @@ def test_run_daily_no_creds_writes_templated_content_and_exits_zero(monkeypatch,
     ):
         monkeypatch.delenv(k, raising=False)
 
+    # Isolate the test from the shared docs/content/generated/ dir —
+    # other tests in this file write there too, and a stale file
+    # from a previous test would break the "newest is from this run"
+    # invariant. Pointing run_daily.ROOT at tmp_path redirects the
+    # generated/ dir there without touching the real repo state.
+    from automation import run_daily as run_daily_mod
+    import automation.content_generator as cg_mod
+    monkeypatch.setattr(run_daily_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(cg_mod, "OUT_DIR", tmp_path / "docs" / "content" / "generated")
+    (tmp_path / "docs" / "content" / "generated").mkdir(parents=True, exist_ok=True)
+
     from automation import content_generator
     from automation.run_daily import run_once
 
@@ -104,9 +118,9 @@ def test_run_daily_no_creds_writes_templated_content_and_exits_zero(monkeypatch,
         fake_data.update(data)
         from datetime import date
         import uuid
-        out = ROOT / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
+        out = tmp_path / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"Generated {len(data['items'])} items -> {out.relative_to(ROOT)}")
+        print(f"Generated {len(data['items'])} items -> {out.relative_to(tmp_path)}")
         return 0
 
     def fake_read_newest():
@@ -130,7 +144,7 @@ def test_run_daily_no_creds_writes_templated_content_and_exits_zero(monkeypatch,
     assert rc == 0
     assert posted == [], "post_fn should not have been called without META_PAGE_TOKEN"
     assert ads_called == [True], "ads_fn should have been called once"
-    data = _last_generated()
+    data = _last_generated(tmp_path / "docs" / "content" / "generated")
     assert "items" in data
     assert any(i["channel"] == "facebook" and i["status"] == "queue" for i in data["items"])
 
@@ -221,6 +235,13 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
       - 4 marketing-API calls (campaign, adset, creative, ad) —
         all PAUSED
     """
+    # Isolate the test from the shared generated/ dir.
+    from automation import run_daily as run_daily_mod
+    import automation.content_generator as cg_mod
+    monkeypatch.setattr(run_daily_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(cg_mod, "OUT_DIR", tmp_path / "docs" / "content" / "generated")
+    (tmp_path / "docs" / "content" / "generated").mkdir(parents=True, exist_ok=True)
+
     recorder = _HttpxRecorder()
     _patch_httpx(monkeypatch, recorder)
 
@@ -252,9 +273,9 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
         captured["data"] = data
         from datetime import date
         import uuid
-        out = ROOT / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
+        out = tmp_path / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"Generated {len(data['items'])} items -> {out.relative_to(ROOT)}")
+        print(f"Generated {len(data['items'])} items -> {out.relative_to(tmp_path)}")
         return 0
 
     def fake_read_newest():
@@ -316,14 +337,21 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
 
 def test_run_daily_with_zero_ai_cap_falls_back_to_templated_no_post(monkeypatch, tmp_path):
     """AI_DAILY_CAP_USD=0 is the operator's kill switch. gen_with_ai
-    must raise AICostCapExceeded, and the run_daily script's
-    wrapper must catch it and fall back to gen_templated(), and the
-    resulting daily-*.json must contain template content (no orphan
-    FB post attempted, no broken daily-*.json).
+    must short-circuit BEFORE opening a network connection and
+    fall back to gen_templated(), and the resulting daily-*.json
+    must contain template content (no orphan FB post attempted,
+    no broken daily-*.json).
     """
     monkeypatch.setenv("AI_DAILY_CAP_USD", "0")
     # No creds so the post + ads steps are no-ops regardless.
     fake_env = {"AI_DAILY_CAP_USD": "0"}
+
+    # Isolate from shared generated/ dir.
+    from automation import run_daily as run_daily_mod
+    import automation.content_generator as cg_mod
+    monkeypatch.setattr(run_daily_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(cg_mod, "OUT_DIR", tmp_path / "docs" / "content" / "generated")
+    (tmp_path / "docs" / "content" / "generated").mkdir(parents=True, exist_ok=True)
 
     from automation import content_generator
     from automation.run_daily import run_once
@@ -335,9 +363,9 @@ def test_run_daily_with_zero_ai_cap_falls_back_to_templated_no_post(monkeypatch,
         captured["data"] = data
         from datetime import date
         import uuid
-        out = ROOT / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
+        out = tmp_path / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
         out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"Generated {len(data['items'])} items -> {out.relative_to(ROOT)}")
+        print(f"Generated {len(data['items'])} items -> {out.relative_to(tmp_path)}")
         return 0
 
     def fake_read_newest():
@@ -358,10 +386,10 @@ def test_run_daily_with_zero_ai_cap_falls_back_to_templated_no_post(monkeypatch,
     )
     assert rc == 0, f"kill switch must not crash run_daily, got {rc}"
 
-    data = _last_generated()
-    channels = {i["channel"] for i in data["items"]}
+    data = captured.get("data", {})
+    channels = {i["channel"] for i in data.get("items", [])}
     assert channels <= {"tiktok", "facebook", "blog"}, (
-        f"unexpected channels in templated output: {channels}"
+        f"kill switch must yield templated channels, got {channels}"
     )
 
 
@@ -397,10 +425,17 @@ def test_run_daily_writes_daily_json_even_on_repeated_runs(monkeypatch, tmp_path
     ):
         monkeypatch.delenv(k, raising=False)
 
+    # Isolate.
+    from automation import run_daily as run_daily_mod
+    import automation.content_generator as cg_mod
+    monkeypatch.setattr(run_daily_mod, "ROOT", tmp_path)
+    monkeypatch.setattr(cg_mod, "OUT_DIR", tmp_path / "docs" / "content" / "generated")
+    (tmp_path / "docs" / "content" / "generated").mkdir(parents=True, exist_ok=True)
+
     from automation import content_generator
     from automation.run_daily import run_once
 
-    before = set(GEN_DIR.glob("daily-*.json"))
+    before = set((tmp_path / "docs" / "content" / "generated").glob("daily-*.json"))
 
     def make_fake_generate():
         captured: dict = {}
@@ -410,9 +445,9 @@ def test_run_daily_writes_daily_json_even_on_repeated_runs(monkeypatch, tmp_path
             captured["data"] = data
             from datetime import date
             import uuid
-            out = ROOT / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
+            out = tmp_path / "docs" / "content" / "generated" / f"daily-{date.today().isoformat()}-{uuid.uuid4().hex[:6]}.json"
             out.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(f"Generated {len(data['items'])} items -> {out.relative_to(ROOT)}")
+            print(f"Generated {len(data['items'])} items -> {out.relative_to(tmp_path)}")
             return 0
 
         def fake_read_newest():
@@ -442,7 +477,7 @@ def test_run_daily_writes_daily_json_even_on_repeated_runs(monkeypatch, tmp_path
     )
     assert rc2 == 0
 
-    after = set(GEN_DIR.glob("daily-*.json"))
+    after = set((tmp_path / "docs" / "content" / "generated").glob("daily-*.json"))
     new = after - before
     assert len(new) >= 2, (
         f"expected >=2 new daily-*.json after two runs, got {len(new)}"

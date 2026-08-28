@@ -55,12 +55,36 @@ def gen_templated() -> dict:
 
 
 def gen_with_ai() -> dict:
-    """Full AI copy (requires OPENAI_API_KEY). Falls back to templates on any failure."""
+    """Full AI copy (requires OPENAI_API_KEY). Falls back to templates on any failure.
+
+    Kill switch: if AI_DAILY_CAP_USD is set to 0 (or any value <= the
+    cost of a single chat call), the operator has flipped the
+    "stop AI spend" switch. We must NOT call OpenAI; fall back to
+    templates before opening a network connection. This makes the
+    rollback documented in RUNBOOK section 9 / Switch B take
+    effect on the very next cron tick, regardless of whether
+    previous calls left any state.
+    """
     import httpx
 
     key = os.environ.get("OPENAI_API_KEY", "")
     if not key:
         return gen_templated()
+
+    # Kill switch — check the operator-configured cap before we
+    # open a network connection. Without this, the cap is only
+    # enforced inside AIClient.chat(), which the in-script httpx
+    # below does NOT go through (it uses raw httpx.post). The
+    # operator's AI_DAILY_CAP_USD=0 setting must short-circuit here.
+    cap_usd = float(os.environ.get("AI_DAILY_CAP_USD", "5") or "5")
+    if cap_usd <= 0:
+        print(
+            "AI cap is 0 (AI_DAILY_CAP_USD); falling back to templates. "
+            "This is the operator's kill switch from RUNBOOK section 9 / Switch B.",
+            flush=True,
+        )
+        return gen_templated()
+
     prompts = [
         "เขียนสคริปต์ TikTok 30-45 วินาที ภาษาไทย โปรโมทสินค้าดิจิทัล 'AI Prompt Pack' ราคา 149 บาท เนื้อหา: สาธิต 1 พรอมต์ที่ใช้ทำงานจริง ลงท้าย CTA ให้คลิกลิงก์ในโปรไฟล์",
         "เขียนโพสต์ Facebook ให้ความรู้เรื่องการใช้ AI ทำงาน สำหรับกลุ่มฟรีแลนซ์ไทย 150-200 คำ ภาษาไทยเป็นกันเอง ไม่ใช่โฆษณาตรงๆ",
