@@ -246,3 +246,146 @@ in any other environment it is a data-leak footgun.
 If the warning appears in prod logs, the deployment is misconfigured
 and the operator should treat it as a P0 incident — the flag is on
 but isolation is silently disabled.
+
+---
+
+## 9. Pilot rollback (kill switches)
+
+Pilot Day 0 already verified integration tests in
+`tests/test_run_daily_pilot.py`. The four switches below give the
+operator a way to stop the pipeline at any layer, in order from
+**least disruptive to most disruptive**. Use the first one that
+matches the situation; only escalate if the leak continues.
+
+### Switch A — stop ad spend only (lowest blast radius)
+
+The daily pipeline builds the ad campaign in `PAUSED` state by
+default, so the platform is already safe. If a campaign is ever
+launched (`run_daily.py` never does this on its own; the operator
+must pass `--live --yes` to `meta_poster.py`):
+
+1. Open Meta Ads Manager.
+2. Find the campaign — its name is `Ai Factory - Prompt Pack
+   Conversions (auto)`.
+3. Toggle status to **Paused**. (The campaign ID is in
+   `/metrics` output as `adset_id`/`campaign_id` if you have it
+   from the run output.)
+
+This stops spend within ~1 minute. No code change, no env change.
+
+### Switch B — stop AI spend
+
+Set `AI_DAILY_CAP_USD=0` in the env (or `0.01` for an effective
+shutoff), then restart the API + worker processes. The
+`AIClient.chat()` call will raise `AICostCapExceeded` on the next
+OpenAI call. The `gen_with_ai()` path catches that exception and
+falls back to `gen_templated()` — see
+`tests/test_run_daily_pilot.py::test_run_daily_with_zero_ai_cap_falls_back_to_templated_no_post`.
+The cron keeps running and writes a templated `daily-*.json` so the
+operator has a paper trail.
+
+```powershell
+# In the .env or Docker secret:
+AI_DAILY_CAP_USD=0
+# Then:
+docker compose restart api worker
+# or
+Get-Process python | Stop-Process; uvicorn ... ; celery ...
+```
+
+### Switch C — stop the scheduled run
+
+Disable the cron / scheduled task so `run_daily.py` stops running
+entirely. The next scheduled run will not fire, and the existing
+daily-*.json files remain on disk for the operator's audit trail.
+
+```powershell
+# Windows (Task Scheduler):
+Disable-ScheduledTask -TaskName "run_daily"
+# Linux:
+crontab -e  # comment out the run_daily line
+```
+
+### Switch D — fail-closed confirm gates
+
+If you suspect the next cron run will try to spend money, unset the
+env vars that allow `--live`:
+
+```powershell
+# In the .env or scheduled task's env block:
+$env:META_POSTER_CONFIRM_LIVE = ""        # was "1"
+$env:CLIP_POSTER_CONFIRM_LIVE = ""        # was "1"
+$env:YOUTUBE_PIPELINE_CONFIRM_LIVE = ""   # was "1"
+```
+
+Without these, `meta_poster.py --ads --live`, `clip_poster.py
+--live`, and `youtube_pipeline.py --publish` all refuse to run
+(exit 2, refusal to stderr). The cron keeps running in dry-run
+mode only.
+
+### Switch E — revoke a leaked token
+
+If a token was leaked, hit the revoke endpoint with that token in
+the Authorization header:
+
+```bash
+curl -X POST -H "Authorization: Bearer <leaked-token>" \
+  https://api.yourdomain.com/api/v1/auth/revoke
+```
+
+The `jti` is added to Redis with TTL = remaining token lifetime.
+Subsequent requests with the same token get 401 `token revoked`.
+The endpoint is idempotent — calling it twice is fine. See
+`tests/test_jwt_revocation_rotation.py::test_revoked_token_is_rejected`
+and the implementation in `backend/main.py:338`.
+
+### Switch F — remove live FB / IG / TikTok posts that already went out
+
+`meta_poster.py` has no `--delete` flag yet. Use the platform's
+admin UI for fast removal:
+
+- FB Page: Page Settings → Posts → delete the offending post.
+- Instagram: profile → post → ⋯ → Delete.
+- TikTok: profile → post → ⋯ → Delete.
+
+If you want automation, open a follow-up issue; the rollback test
+contract is: "after `--delete <post_id>`, the post is gone and the
+post-id 404s on subsequent fetch."
+
+### Switch G — wipe generated content (optional audit cleanup)
+
+The pipeline writes a `daily-*.json` to `docs/content/generated/`
+on every run. The files are safe to delete; they are regenerated
+on the next run.
+
+```powershell
+# nuke today's batch only
+Remove-Item "C:\auto-post\docs\content\generated\daily-$(Get-Date -Format yyyy-MM-dd)-*.json"
+# nuke all generated content (regenerates on next run)
+Remove-Item "C:\auto-post\docs\content\generated\daily-*.json"
+```
+
+### Switch H — full nuclear option (last resort)
+
+If you suspect the deploy itself is compromised (stolen creds, a
+bad push that bypasses the gates):
+
+1. Rotate every secret in `.env`: `JWT_SECRET`, `OPENAI_API_KEY`,
+   `META_PAGE_TOKEN`, `META_ACCESS_TOKEN`, `TIKTOK_ACCESS_TOKEN`,
+   `YOUTUBE_*`, `R2_*`, `SITE_REBUILD_WEBHOOK_SECRET`. Use the
+   `JWT_SECRET=new,old` rotation list so the API can verify the
+   old secret during the rotation window (see section 2
+   "JWT secret rotation" if you add it).
+2. Revoke every active token via `POST /api/v1/auth/revoke` (loop
+   over the audit log if you need to mass-revoke).
+3. Pull the latest commit and redeploy with the new secrets.
+4. Pause every Meta Ads campaign in Ads Manager.
+5. Disable the run_daily scheduled task.
+6. `pg_dump` the audit log for forensic review:
+   `pg_dump $DATABASE_URL --table=approval_audit_log --table=publish_tasks > backup-$(date +%F).sql`
+
+The `tests/test_run_daily_pilot.py` suite gives you a free
+verification: it pins no-creds → no-op, kill switch → template
+fallback, and the dry-run → PAUSED contract. If a future change
+breaks any of those, the test fails before the operator sees the
+regression in production.
