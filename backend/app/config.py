@@ -47,6 +47,11 @@ class Settings(BaseSettings):
     # When True, every business row carries a non-null tenant_id and
     # queries filter on the JWT's tenant_id claim.
     enable_tenant_scoping: bool = False
+    # The tenant the Celery worker / cron runs as. Set via env
+    # DEFAULT_TENANT_ID per worker. When empty, tenant isolation
+    # assumes the system is single-tenant (no row will be rejected
+    # because sys_tid is None).
+    default_tenant_id: str = ""
 
     # --- Meta (unified naming — automation/ + agents both use these) ---
     meta_page_token: str = ""

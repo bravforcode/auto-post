@@ -29,6 +29,54 @@ logger = logging.getLogger(__name__)
 
 
 # =============================================================================
+# Tenant isolation guard
+# =============================================================================
+def _system_tenant_id() -> str | None:
+    """Return the tenant_id this Celery worker is acting on behalf of.
+
+    For now, derived from settings.default_tenant_id (env
+    DEFAULT_TENANT_ID) — when you wire the per-tenant worker pool,
+    set that env on each worker so its tasks see only its own rows.
+    """
+    from backend.app.config import settings
+    return getattr(settings, "default_tenant_id", None) or None
+
+
+def _enforce_tenant_access(row, op: str) -> None:
+    """Raise PermissionError if `row.tenant_id` differs from the worker's
+    tenant. No-op when ENABLE_TENANT_SCOPING is off or the row is
+    un-tenanted (NULL). When scoping IS on but the worker has no
+    default_tenant_id bound, we deny all accesses (fail-closed) — a
+    tenant-aware worker must declare which tenant it is bound to."""
+    from backend.app.config import settings
+    if not getattr(settings, "enable_tenant_scoping", False):
+        return
+    row_tid = getattr(row, "tenant_id", None)
+    sys_tid = _system_tenant_id()
+    if row_tid is None and sys_tid is None:
+        # Scoping on, but neither side has a tenant — single-tenant
+        # legacy data, no enforcement possible.
+        return
+    if row_tid is None or sys_tid is None:
+        # Mixed: scoping is on but one side is un-tenanted. Refuse —
+        # the row's tenant is unknown to the system, or the worker
+        # has no tenant binding. Either is a configuration error and
+        # silent pass-through would be a tenant-isolation bypass.
+        raise PermissionError(
+            f"tenant isolation: cannot {op} row (row.tenant_id="
+            f"{row_tid!r}, worker.default_tenant_id={sys_tid!r}). "
+            f"With ENABLE_TENANT_SCOPING=true, both sides must declare a "
+            f"tenant or the row must be un-tenanted. Set DEFAULT_TENANT_ID "
+            f"on the worker or backfill the row's tenant_id."
+        )
+    if row_tid != sys_tid:
+        raise PermissionError(
+            f"tenant isolation: refused to {op} row in tenant={row_tid!r} "
+            f"(this worker is bound to {sys_tid!r})"
+        )
+
+
+# =============================================================================
 # Async helpers (run inside DB session)
 # =============================================================================
 async def _generate_article(keyword_id: str) -> dict[str, Any]:
@@ -38,6 +86,10 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
     - Redis distributed lock: prevents duplicate generation across workers
     - pgvector semantic duplicate check: skips if near-identical article exists
     - Status flow: pending → processing → draft (success) | failed (error)
+    - Multi-tenant isolation (ENABLE_TENANT_SCOPING): if the keyword
+      is in a different tenant than the one this worker is acting
+      for, raise PermissionError. Single-tenant (scoping off) is a
+      pass-through.
     """
     # ── Redis Lock: prevent duplicate generation across Celery workers ──────
     _redis = None
@@ -63,6 +115,7 @@ async def _generate_article(keyword_id: str) -> dict[str, Any]:
             kw = await db.get(ContentKeyword, keyword_id)
             if kw is None:
                 raise ValueError(f"Keyword {keyword_id} not found")
+            _enforce_tenant_access(kw, "generate")
 
             # ── Bug Fix #3: set 'processing' BEFORE generate, not 'draft' ──
             kw.status = "processing"
@@ -163,6 +216,7 @@ async def _publish_article(article_id: str) -> dict[str, Any]:
         article = await db.get(ContentArticle, article_id)
         if article is None:
             raise ValueError(f"Article {article_id} not found")
+        _enforce_tenant_access(article, "publish")
 
         if article.status not in ("approved", "published"):
             raise ValueError(f"Cannot publish article in status '{article.status}'")
@@ -250,7 +304,18 @@ async def _fire_rebuild_webhook(article_id: str, site: str) -> None:
 
 
 async def _seed_keywords(site: str) -> dict[str, Any]:
-    """Generate and insert keyword templates for a site."""
+    """Generate and insert keyword templates for a site.
+
+    Multi-tenant note: this task creates NEW rows stamped with the
+    configured system tenant (settings.default_tenant_id or
+    ENABLE_TENANT_SCOPING-driven env). The select() that follows looks
+    at all rows in the table for dedup — under multi-tenant mode you
+    should also filter by tenant_id here. The current implementation
+    accepts that the seeded keyword set is per-site (one seed batch
+    per site, not per-tenant); if tenant A seeds the same keyword
+    names as tenant B, the second tenant's seed will be skipped.
+    That matches the spec's per-site content library assumption.
+    """
     keywords = generate_keyword_batch(site)
     if not keywords:
         return {"status": "no_keywords", "site": site, "count": 0}
