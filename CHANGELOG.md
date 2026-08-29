@@ -78,11 +78,17 @@ shows up.
   flips after clicking Approve.
 
 ### Tests
-- 174 → 235 pytest pass (added: rate limit, CSRF/CORS, audit retention,
+- 174 → 296 pytest pass (added: rate limit, CSRF/CORS, audit retention,
   multi-tenancy scoping (Celery cross-tenant), R2 scaffold, observability,
   real counts, i18n, metrics wiring, slowapi headers, AI cost guard,
-  alembic 0001 explicit DDL, DR backup, check_secrets_rotation)
-- 24 bun test pass (added: i18n translate, code-split, act wrappers)
+  alembic 0001 explicit DDL, DR backup, check_secrets_rotation,
+  meta_poster 401/5xx/malformed/orphan, clip_poster JSONDecodeError,
+  youtube_pipeline invalid_grant/quota, content_generator 429/channel,
+  run_daily lock/timeout, cost_guard sync-context/unknown-model,
+  rate_limit startup detection)
+- 24/24 bun test pass (added: i18n translate, code-split, act wrappers,
+  rbac regression pin; pre-fix 10/24 failed cross-file due to RTL
+  document-global — fixed via explicit --preload flag in package.json)
 - 8/8 smoke-automation pass (added: --live refuses without --yes)
 
 ### Deploy
