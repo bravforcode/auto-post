@@ -2382,6 +2382,47 @@
         }
       }
     },
+    "/api/v1/auth/rotate": {
+      "post": {
+        "summary": "Rotate Token",
+        "description": "Rotate the JWT signing secret. Flushing semantics:\n\n* All jti's minted by this process are revoked (in Redis +\n  in-memory fallback) with TTL = each token's remaining lifetime.\n* The new secret becomes the primary for future\n  create_access_token() calls.\n* Existing in-flight tokens signed with the old secret are\n  rejected on the next request that consults is_jti_revoked().\n\nRequires the caller to hold a valid (un-revoked) bearer token\n\u2014 anonymous callers cannot rotate. This mirrors the revoke\nendpoint's auth model.",
+        "operationId": "rotate_token_api_v1_auth_rotate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "type": "object",
+                  "title": "Response Rotate Token Api V1 Auth Rotate Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/csrf": {
       "post": {
         "summary": "Csrf Token",
@@ -4417,6 +4458,27 @@
           "date"
         ],
         "title": "RevenueSnapshotOut"
+      },
+      "RotateRequest": {
+        "properties": {
+          "new_secret": {
+            "type": "string",
+            "title": "New Secret"
+          },
+          "old_secrets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Old Secrets",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "new_secret"
+        ],
+        "title": "RotateRequest"
       },
       "ScheduleRequest": {
         "properties": {

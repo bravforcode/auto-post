@@ -1,10 +1,10 @@
 # Auto-Post API Reference
 
-> Generated from `docs/openapi.json` (FastAPI `app.openapi()`) on 2026-08-28 by `scripts/export_openapi.py`. Do not edit by hand — regenerate instead.
+> Generated from `docs/openapi.json` (FastAPI `app.openapi()`) on 2026-08-29 by `scripts/export_openapi.py`. Do not edit by hand — regenerate instead.
 
 - **Title:** Auto-Post API  
 - **Version:** 1.0.0-standalone  
-- **Paths:** 29
+- **Paths:** 30
 
 ## Authentication
 
@@ -33,6 +33,7 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 |---|---|---|---|---|---|
 | `POST` | `/api/v1/auth/logout` | public | `—` | 200 | `—` |
 | `POST` | `/api/v1/auth/revoke` | public | `—` | 200 | `—` |
+| `POST` | `/api/v1/auth/rotate` | public | `RotateRequest` | 200, 422 | `HTTPValidationError` |
 | `POST` | `/api/v1/auth/token` | public | `TokenRequest` | 200, 422 | `HTTPValidationError` |
 | `POST` | `/api/v1/csrf` | public | `—` | 200 | `—` |
 | `GET` | `/healthz` | public | `—` | 200 | `—` |
@@ -88,4 +89,4 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 
 ## Component Schemas
 
-`AffiliateClickList`, `AffiliateClickOut`, `AffiliateProgramCreate`, `AffiliateProgramList`, `AffiliateProgramOut`, `AffiliateProgramPatch`, `ApproveArticlePayload`, `ContentArticleCreate`, `ContentArticleList`, `ContentArticleOut`, `ContentArticlePatch`, `ContentKeywordCreate`, `ContentKeywordList`, `ContentKeywordOut`, `ContentKeywordPatch`, `GenerateRequest`, `HTTPValidationError`, `PublishRequest`, `ReelCreate`, `ReelList`, `ReelOut`, `RevenueSnapshotList`, `RevenueSnapshotOut`, `ScheduleRequest`, `SocialPostCreate`, `SocialPostList`, `SocialPostOut`, `TokenRequest`, `ValidationError`
+`AffiliateClickList`, `AffiliateClickOut`, `AffiliateProgramCreate`, `AffiliateProgramList`, `AffiliateProgramOut`, `AffiliateProgramPatch`, `ApproveArticlePayload`, `ContentArticleCreate`, `ContentArticleList`, `ContentArticleOut`, `ContentArticlePatch`, `ContentKeywordCreate`, `ContentKeywordList`, `ContentKeywordOut`, `ContentKeywordPatch`, `GenerateRequest`, `HTTPValidationError`, `PublishRequest`, `ReelCreate`, `ReelList`, `ReelOut`, `RevenueSnapshotList`, `RevenueSnapshotOut`, `RotateRequest`, `ScheduleRequest`, `SocialPostCreate`, `SocialPostList`, `SocialPostOut`, `TokenRequest`, `ValidationError`
