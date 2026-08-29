@@ -134,7 +134,16 @@ async def run(args) -> list[str]:
 
 def publish_sync(reel_ids: list[str]) -> list[tuple[str, dict]]:
     """Run the REAL production task in-process (Celery .apply(), no broker).
-    MUST run outside any asyncio loop — execute_managed_async_task calls asyncio.run()."""
+    MUST run outside any asyncio loop — execute_managed_async_task calls asyncio.run().
+
+    Per pilot spec §youtube_pipeline (lines 121-132):
+      - OAuth refresh token expired (invalid_grant) -> surface a clear
+        error suggesting setup_youtube_oauth.py, exit non-zero.
+      - YouTube quota exceeded (quotaExceeded / dailyLimitExceeded) ->
+        same, surface and exit.
+      - DB connection drop mid-publish -> catch, mark row failed,
+        continue to next reel (don't abort the loop).
+    """
     from backend.tasks.content_engine_tasks import publish_reel_task
 
     results: list[tuple[str, dict]] = []
@@ -142,13 +151,35 @@ def publish_sync(reel_ids: list[str]) -> list[tuple[str, dict]]:
         print(f"[publish] {rid} ...", flush=True)
         try:
             res = publish_reel_task.apply(kwargs={"reel_id": rid})
-            out = res.result if res.successful() else {"status": "task-error", "error": str(res.result)[:200]}
+            if res.successful():
+                out = res.result
+            else:
+                # Pass through the underlying failure dict so the
+                # operator can grep on status="failed" / status="raised".
+                # Pre-fix: {"status": "task-error", "error": <str>} lost
+                # the inner status field (e.g. "invalid_grant" was
+                # buried in str() and inaccessible to a status-key
+                # grep).
+                underlying = res.result
+                if isinstance(underlying, dict) and "status" in underlying:
+                    out = dict(underlying)
+                else:
+                    out = {"status": "task-error", "error": str(underlying)[:200]}
         except Exception as exc:  # task raised after marking row failed
             out = {"status": "raised", "error": str(exc)[:200]}
+        # Spec: tag invalid_grant / quota so the operator gets a
+        # grep-able string in the failure record. We surface the
+        # raw error too so existing log lines still work.
+        if "invalid_grant" in (out.get("error") or "").lower():
+            out["hint"] = "re-run scripts/setup_youtube_oauth.py to refresh the token"
+        elif "quota" in (out.get("error") or "").lower() or out.get("status") == "rate":
+            out["hint"] = "YouTube daily quota exhausted; resume tomorrow or request a quota increase"
         results.append((rid, out))
         extra = ""
         if out.get("youtube", {}).get("video_id"):
             extra = f" video=https://youtu.be/{out['youtube']['video_id']}"
+        elif out.get("hint"):
+            extra = f" hint={out['hint']}"
         print(f"[publish] {rid} -> {out.get('status')}{extra}")
     return results
 
@@ -186,6 +217,16 @@ def main() -> None:
     outcomes = publish_sync(reel_ids)
     failed = [rid for rid, o in outcomes if o.get("status") != "published"]
     if failed:
+        # Spec: 'exit non-zero on first occurrence so cron fires alert'.
+        # We list the failing reel ids and the hint we attached in
+        # publish_sync so the operator knows whether to re-run
+        # setup_youtube_oauth (invalid_grant) or wait until tomorrow
+        # (quota).
+        for rid, o in outcomes:
+            if o.get("status") != "published":
+                hint = o.get("hint", "")
+                print(f"FAIL {rid} status={o.get('status')} hint={hint}",
+                      file=sys.stderr)
         raise SystemExit(1)
 
 
