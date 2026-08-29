@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "test": "bun test",
+    "test": "bun test --preload ./tests/happydom.ts",
     "mobile:build": "vite build && npx cap sync",
     "mobile:sync": "npx cap sync",
     "mobile:open:android": "npx cap open android",
