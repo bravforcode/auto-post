@@ -108,6 +108,28 @@ def gen_with_ai() -> dict:
                 json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": prompt}], "max_tokens": 900},
                 timeout=60,
             )
+            # Per pilot spec §content_generator (line 140-141): detect
+            # 429 specifically and surface "rate limit hit, retry
+            # tomorrow" rather than a generic exception. A 429 is the
+            # operator's cue to skip today's run, not a token issue.
+            if r.status_code == 429:
+                print(
+                    f"OpenAI 429 (rate limit hit, retry tomorrow) - falling back "
+                    f"to templates. This is the operator's daily-cap kill "
+                    f"switch in the spec.",
+                    flush=True,
+                )
+                return gen_templated()
+            # 5xx -> generic fallback (operator should check the
+            # OpenAI status page; we don't retry per-call).
+            if r.status_code >= 500:
+                print(
+                    f"OpenAI {r.status_code} (server error) - falling back to templates",
+                    flush=True,
+                )
+                return gen_templated()
+            if hasattr(r, "raise_for_status"):
+                r.raise_for_status()
             data = r.json()
             body = data["choices"][0]["message"]["content"]
         except Exception as exc:  # noqa: BLE001
