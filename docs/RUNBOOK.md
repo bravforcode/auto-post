@@ -399,3 +399,50 @@ verification: it pins no-creds → no-op, kill switch → template
 fallback, and the dry-run → PAUSED contract. If a future change
 breaks any of those, the test fails before the operator sees the
 regression in production.
+
+---
+
+## 9a. Backup (`pg_dump`)
+
+The pilot database contains the audit log (`approval_audit_log`),
+published posts (`social_posts`, `reels_queue`), and generated
+content. None of it is auto-backed-up. Add a daily `pg_dump` to
+the cron before pilot launch.
+
+**One-liner (Linux cron, runs at 03:00 ICT):**
+
+```bash
+0 3 * * * pg_dump "$DATABASE_URL" \
+  --table=approval_audit_log --table=publish_tasks --table=social_posts \
+  --table=reels_queue --table=content_articles \
+  -Fc -f /var/backups/autopost-$(date +\%F).pgdump
+# retention: keep 14 days
+0 4 * * * find /var/backups -name "autopost-*.pgdump" -mtime +14 -delete
+```
+
+**Windows Task Scheduler (one-time setup):**
+
+```powershell
+$action = New-ScheduledTaskAction `
+  -Execute "C:\Program Files\PostgreSQL\16\bin\pg_dump.exe" `
+  -Argument 'postgresql://auto_post:auto_post@localhost:5432/auto_post -Fc -f C:\backups\autopost-%date:~0,10%.pgdump'
+$trigger = New-ScheduledTaskTrigger -Daily -At 3am
+Register-ScheduledTask -TaskName "autopost_pgdump" -Action $action -Trigger $trigger
+```
+
+**Restore (operator-only, do not automate):**
+
+```bash
+pg_restore -d auto_post --clean --if-exists /var/backups/autopost-2026-08-29.pgdump
+```
+
+RPO = 24 hours with daily dump. RTO ≈ 5-10 minutes for a small DB
+(<1GB). For a multi-tenant prod deploy, switch to PITR via
+WAL-E / pgBackRest and set RPO to 5 minutes.
+
+The dump script in `scripts/pg_dump.sh` is not yet checked in;
+the one-liners above are sufficient for the 3-day pilot.
+
+---
+
+## 10. ENABLE_TENANT_SCOPING silently leaking rows
