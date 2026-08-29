@@ -53,9 +53,23 @@ async def post_to_fb_reel(video_path: Path, caption: str) -> dict:
 
 
 def load_captions() -> dict:
-    if CAPTIONS.exists():
+    """Load captions.json, returning {} on any read/decode error.
+
+    Spec §clip_poster (line 118): a broken captions.json must not crash
+    the batch. The script logs the error and uses the default caption
+    for every clip. We swallow both FileNotFoundError and
+    json.JSONDecodeError because "the file is missing" and "the file
+    is unparseable" have the same operator-facing response: rely on
+    the per-clip default caption.
+    """
+    if not CAPTIONS.exists():
+        return {}
+    try:
         return json.loads(CAPTIONS.read_text(encoding="utf-8"))
-    return {}
+    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+        print(f"WARN: captions.json at {CAPTIONS} is unreadable ({exc!r}); "
+              f"using default caption for every clip")
+        return {}
 
 
 async def _publish_one(mp4: Path, caption: str) -> dict:
@@ -86,11 +100,21 @@ async def batch_post(dry_run: bool = True) -> int:
         try:
             res = await _publish_one(mp4, cap)
             print(f"  result: {res}")
+            # Per spec: IG/FB post failures are clip-level errors.
+            # The clip is marked failed (failures += 1) but the loop
+            # continues. Pre-fix, only exceptions counted; ok=False
+            # results silently passed and the operator saw "all
+            # processed" in the SUMMARY even when half the posts
+            # failed.
+            if not res.get("ig", {}).get("ok", False):
+                failures += 1
+            if not res.get("fb", {}).get("ok", False):
+                failures += 1
         except Exception as exc:  # noqa: BLE001 — isolate per-file failures
             failures += 1
             print(f"  FAILED: {exc}")
     if failures:
-        print(f"SUMMARY: {failures}/{len(mp4s)} clips failed")
+        print(f"SUMMARY: {failures}/{len(mp4s)*2} clip-legs failed (IG/FB)")
         return 1
     print(f"SUMMARY: {len(mp4s)} clips processed")
     return 0
