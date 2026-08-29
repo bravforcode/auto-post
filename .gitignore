@@ -45,3 +45,8 @@ docs/content/generated/daily-*.json
 !docs/content/generated/daily-2026-08-25-1aafec.json
 !docs/content/generated/daily-2026-08-25-73d23c.json
 !docs/content/generated/daily-2026-08-25-aba6ca.json
+
+# run_daily's process-wide file lock (created by _acquire_lock
+# at run start, removed on exit). Same model as the daily-*.json
+# above: runtime artifact, not source.
+.run_daily.lock

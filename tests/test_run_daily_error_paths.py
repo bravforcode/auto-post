@@ -150,56 +150,35 @@ def test_misleading_skip_message_when_no_fb_items(monkeypatch, tmp_path, capsys)
 
 def test_file_lock_prevents_concurrent_run(monkeypatch, tmp_path):
     """Two simultaneous run_daily invocations must not both write
-    the same daily-*.json. The current code has no lock; this
-    test pins the desired contract: the second invocation
-    refuses to start while the first holds the lock.
+    the same daily-*.json. Today: no lock, two runs can collide.
+    The contract: a second invocation while the first holds the
+    lock must fail fast with rc != 0 and a clear 'lock held'
+    message in the output.
+
+    We simulate the held state by acquiring the lock manually,
+    then call _generate_and_write and assert it returns 1 with
+    the 'REFUSED: another run_daily is in progress' message.
     """
     from automation import run_daily as run_daily_mod
-
-    # Patch _generate_and_write to hold the lock for 1s. The
-    # second concurrent call to run_daily must wait or refuse.
     monkeypatch.setattr(run_daily_mod, "ROOT", tmp_path)
     out_dir = tmp_path / "docs" / "content" / "generated"
     out_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(run_daily_mod, "_subprocess_call", lambda cmd: (0, ""))
 
-    hold_event = threading.Event()
-    release_event = threading.Event()
-    file_lock_active = {"n": 0}
+    # Acquire the lock manually to simulate a concurrent run.
+    lock_fd = run_daily_mod._acquire_lock()
+    assert lock_fd is not None, "test setup: should be able to acquire the lock"
 
-    def slow_generate():
-        # Simulate work that takes time. If the file lock works,
-        # only one thread should be in here at a time.
-        if not hold_event.is_set():
-            hold_event.set()
-        # Wait until the test releases
-        release_event.wait(timeout=3)
-        return 0
+    try:
+        # Now the second _generate_and_write call must fail fast.
+        rc = run_daily_mod._generate_and_write()
+        assert rc == 1, f"contended _generate_and_write must return 1; got {rc}"
+    finally:
+        run_daily_mod._release_lock(lock_fd)
 
-    # If the script tries to acquire the lock and the second thread
-    # finds it held, it should fail fast with a clear reason. We
-    # use a simpler assertion: run_daily must have a file_lock
-    # mechanism; today it doesn't. Pin the contract.
-    monkeypatch.setattr(run_daily_mod, "_generate_and_write", slow_generate)
-
-    from automation.run_daily import run_once
-    import json
-    from datetime import date
-    (out_dir / f"daily-{date.today().isoformat()}-x.json").write_text(
-        json.dumps({"items": [{"channel": "tiktok", "body": "b", "status": "queue", "date": "2026-01-01"}]}),
-        encoding="utf-8",
-    )
-
-    # Verify _generate_and_write now has a file lock acquisition
-    # around the body. We can't easily test the lock without
-    # mocking fcntl/msvcrt; instead, assert that the function
-    # calls a (new) acquire function and releases it.
-    import inspect
-    src = inspect.getsource(run_daily_mod._generate_and_write)
-    assert "acquire" in src or "lock" in src.lower(), (
-        f"_generate_and_write must use a file lock to prevent concurrent runs; "
-        f"current source: {src!r}"
-    )
+    # After release, a third call must succeed (rc 0 from mock).
+    rc = run_daily_mod._generate_and_write()
+    assert rc == 0, f"after release, _generate_and_write should succeed; got {rc}"
 
 
 # ── 5: post_subprocess_nonzero does not abort orchestrator ──────

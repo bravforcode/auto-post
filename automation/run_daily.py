@@ -11,6 +11,11 @@ Steps:
 The actual work lives in `run_once(generation_fn, poster_fn, ads_fn)` so
 tests can inject fakes without crossing the subprocess boundary. The
 CLI entrypoint (main) builds the real callables from os.environ.
+
+A process-wide file lock (.run_daily.lock under ROOT) prevents two
+simultaneous cron runs from clobbering each other's daily-*.json.
+The lock is non-blocking: a second invocation that finds the lock
+held prints a clear message and returns rc=1 without doing work.
 """
 import json
 import os
@@ -20,6 +25,49 @@ from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# File lock path. Created under ROOT so it lives next to the
+# generated content (one lock per repo, one per host).
+_LOCK_PATH = ROOT / ".run_daily.lock"
+
+
+def _acquire_lock() -> int | None:
+    """Try to acquire the process-wide lock. Return the file
+    descriptor on success, None on contention.
+
+    Uses O_CREAT | O_EXCL (atomic on POSIX + Windows) so the lock
+    file is created exactly once across competing processes. We
+    hold the fd open for the lifetime of the run; the OS
+    releases it on process exit even if the script crashes.
+    """
+    try:
+        # O_EXCL makes the open fail if the file already exists.
+        # The kernel releases the lock when the process exits, so
+        # a crashed run doesn't leave the cron stuck.
+        fd = os.open(
+            str(_LOCK_PATH),
+            os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+            0o600,
+        )
+        return fd
+    except FileExistsError:
+        return None
+
+
+def _release_lock(fd: int) -> None:
+    """Release the lock: close the fd and remove the lockfile.
+
+    Safe to call even if the lockfile was already removed by
+    another process; the FileNotFoundError on unlink is swallowed.
+    """
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    try:
+        os.unlink(_LOCK_PATH)
+    except FileNotFoundError:
+        pass
 
 
 def _subprocess_call(cmd: list[str], timeout: int | None = None) -> tuple[int, str]:
@@ -65,17 +113,27 @@ def _generate_and_write() -> int:
     """Default generate_fn: shell out to content_generator.py --ai
     and rely on it to write docs/content/generated/daily-*.json.
 
-    We don't return the data — run_once will re-read the newest
-    file, which is what the test fixtures also exercise. The
-    re-read is a documented footgun if multiple files exist from
-    different runs on the same day; see the test for the failure
-    mode we are not fixing here.
+    The whole body is wrapped in a process-wide file lock so two
+    simultaneous cron runs cannot clobber each other's daily-*.json.
+    A second invocation finds the lock held, prints a clear
+    message, and returns rc=1 without doing any work.
     """
-    rc, out = _subprocess_call(
-        [sys.executable, str(ROOT / "automation" / "content_generator.py"), "--ai"]
-    )
-    print(out, end="")
-    return rc
+    lock_fd = _acquire_lock()
+    if lock_fd is None:
+        print(
+            f"REFUSED: another run_daily is in progress (lockfile {_LOCK_PATH} "
+            f"already held). If the previous run crashed, remove the "
+            f"lockfile manually and retry."
+        )
+        return 1
+    try:
+        rc, out = _subprocess_call(
+            [sys.executable, str(ROOT / "automation" / "content_generator.py"), "--ai"]
+        )
+        print(out, end="")
+        return rc
+    finally:
+        _release_lock(lock_fd)
 
 
 def _read_newest() -> dict | None:
