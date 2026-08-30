@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 from backend.app.database import get_db
 from backend.app.auth import Principal, get_current_user_from_token, get_optional_user, require_role
+from backend.app.config import settings
 from backend.app.rate_limit import LIMIT_WRITE_HEAVY, LIMIT_WRITE_LIGHT, apply_limits
 from backend.app.tenant import scoped_query, scope_insert
 from backend.models.content_engine import (
@@ -22,6 +23,7 @@ from backend.models.content_engine import (
     AffiliateProgram,
     ContentArticle,
     ContentKeyword,
+    ProcessedStripeEvent,
     RevenueSnapshot,
 )
 from backend.models.social import ApprovalAuditLog
@@ -780,3 +782,81 @@ async def post_funnel_event(
     if is_monetization:
         logger.info("funnel monetization event: %s", payload.event_type)
     return {"status": "ok", "monetization": is_monetization}
+
+
+# --- Stripe webhook (Task 5 of monetization v1 plan) -------------------------
+import stripe as _stripe
+from fastapi import Header as _Header
+
+
+@funnel_router.post("/stripe-webhook")
+async def post_stripe_webhook(
+    request: Request,
+    stripe_signature: str = _Header(..., alias="Stripe-Signature"),
+    db: DbSession = None,
+) -> dict:
+    """Stripe Checkout webhook receiver.
+
+    - Verifies HMAC-SHA256 with STRIPE_WEBHOOK_SECRET
+    - Idempotency: dedup by event.id via ProcessedStripeEvent
+    - On checkout.session.completed: upsert RevenueSnapshot
+    - On metadata.program_slug: log AffiliateClick
+    - Bad signature: 400
+    - Missing secret: returns {"status": "error"} (200, fail-soft)
+    """
+    body = await request.body()
+    secret = settings.stripe_webhook_secret
+    if not secret:
+        return {"status": "error", "reason": "STRIPE_WEBHOOK_SECRET not set"}
+
+    try:
+        event = _stripe.Webhook.construct_event(body, stripe_signature, secret)
+    except _stripe.error.SignatureVerificationError:
+        raise HTTPException(status_code=400, detail="invalid signature")
+
+    # Stripe 15.x returns a StripeObject (mapping but no .get() / not iterable).
+    # Normalize to plain dict for bracket access and nested iteration.
+    event = event.to_dict() if hasattr(event, "to_dict") else dict(event)
+    event["data"] = event["data"].to_dict() if hasattr(event["data"], "to_dict") else dict(event["data"])
+
+    # Idempotency check
+    existing = await db.scalar(
+        select(ProcessedStripeEvent).where(ProcessedStripeEvent.event_id == event["id"])
+    )
+    if existing is not None:
+        return {"status": "ok", "idempotent": True}
+
+    # Mark as processed
+    db.add(ProcessedStripeEvent(event_id=event["id"], event_type=event["type"]))
+
+    # Process event
+    if event["type"] == "checkout.session.completed":
+        session_obj = event["data"]["object"]
+        session = session_obj.to_dict() if hasattr(session_obj, "to_dict") else dict(session_obj)
+        amount_thb = (session.get("amount_total") or 0) / 100
+        today = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        # Upsert today's RevenueSnapshot
+        existing_snap = await db.scalar(
+            select(RevenueSnapshot).where(RevenueSnapshot.date == today)
+        )
+        if existing_snap is None:
+            db.add(RevenueSnapshot(
+                date=today,
+                digital_revenue=amount_thb,
+                total_revenue=amount_thb,
+            ))
+        else:
+            existing_snap.digital_revenue = float(existing_snap.digital_revenue or 0) + amount_thb
+            existing_snap.total_revenue = float(existing_snap.total_revenue or 0) + amount_thb
+
+        # If metadata has program_slug, also log affiliate click
+        program_slug = (session.get("metadata") or {}).get("program_slug")
+        if program_slug:
+            db.add(AffiliateClick(
+                id=str(_uuid.uuid4()),
+                program_slug=program_slug,
+                session_id=session.get("id"),
+            ))
+
+    await db.commit()
+    return {"status": "ok"}
