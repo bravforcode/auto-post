@@ -1,0 +1,56 @@
+# Files NOT to copy into the Docker image (saves time + size).
+# Mirror of .gitignore plus Docker-specific exclusions.
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual env
+venv/
+.env/
+.venv/
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Project-specific noise
+.swarm/
+.claude/
+docs/trend_history/
+docs/trend_report.md
+docs/trend_history/dataset.jsonl
+docs/research/
+
+# Build artifacts
+dist/
+build/
+*.tar.gz
+
+# Logs (in-container only; CI/test logs stay on host)
+logs/
+
+# Tests aren't shipped in the image (kept slim) — but CI runs them
+tests/
+
+# Sample clips are demo data, not needed for prod
+clips/samples/
+clips/shot__source_demo__from_0s.mp4
+clips/source_demo.mp4
+clips/captions.json
+clips/.gitkeep
