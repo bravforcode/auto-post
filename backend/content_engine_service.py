@@ -393,7 +393,7 @@ async def generate_full_article(
 
     # Step 5: Affiliate injection (best-effort, no DB dependency at generation time)
     affiliate_suggestions = outline.get("affiliate_opportunities", [])
-    full_content = inject_affiliate_links(full_content, site, affiliate_suggestions)
+    full_content = await inject_affiliate_links(full_content, site, affiliate_suggestions)
 
     actual_word_count = len(full_content.split())
 
@@ -415,30 +415,52 @@ async def generate_full_article(
     }
 
 
-def inject_affiliate_links(
+async def inject_affiliate_links(
     content: str,
     site: str,
     suggested_programs: list[str] | None = None,
     max_injections: int = 3,
 ) -> str:
+    """Inject affiliate CTAs by querying the AffiliateProgram table.
+
+    Per spec review P1#1: the previous hardcoded FALLBACK_CTA map (semrush,
+    jasper, hostinger, binance, ledger) is REMOVED. We now only link to
+    programs that are actually seeded in the DB with status='active'.
+
+    If no active programs exist for the site, we return content UNCHANGED
+    (no fake URLs that 404 the user). Operator must seed real programs via
+    scripts/seed_affiliate_programs.py (Task 8) before affiliate injection works.
     """
-    Best-effort affiliate link injection using inline CTA syntax.
-    In production, this should query AffiliateProgram from DB.
-    """
-    # Minimal hardcoded fallback map for generation-time injection
-    # (Real injection happens at publish time against DB programs)
-    FALLBACK_CTA = {
-        "semrush": ("Try Semrush Free →", "https://semrush.com"),
-        "jasper": ("Try Jasper AI →", "https://jasper.ai"),
-        "hostinger": ("Get Hosting from $2.99/mo →", "https://hostinger.com"),
-        "binance": ("Start Trading on Binance →", "https://binance.com"),
-        "ledger": ("Secure Your Crypto with Ledger →", "https://ledger.com"),
-    }
+    from backend.app.database import AsyncSessionLocal
+    from backend.models.content_engine import AffiliateProgram
+    from sqlalchemy import select
+
+    async with AsyncSessionLocal() as session:
+        stmt = select(AffiliateProgram).where(
+            AffiliateProgram.status == "active"
+        )
+        if site:
+            stmt = stmt.where(AffiliateProgram.site == site)
+        result = await session.execute(stmt)
+        programs = result.scalars().all()
+
+    if not programs:
+        logger.warning(
+            "inject_affiliate_links: no active AffiliateProgram rows for site=%s; "
+            "returning content unchanged. Run scripts/seed_affiliate_programs.py to seed.",
+            site,
+        )
+        return content
+
+    # Build slug→(cta, url) map from DB rows
+    slug_to_link: dict[str, tuple[str, str]] = {}
+    for p in programs:
+        cta = p.cta_text or f"Try {p.name} \u2192"
+        slug_to_link[p.slug] = (cta, p.base_url)
 
     injected = 0
     lines = content.split("\n")
     result_lines = []
-
     for line in lines:
         if line.startswith("#") or line.startswith("```") or "[" in line:
             result_lines.append(line)
@@ -446,15 +468,12 @@ def inject_affiliate_links(
         if injected >= max_injections:
             result_lines.append(line)
             continue
-
-        for slug, (cta, url) in FALLBACK_CTA.items():
+        for slug, (cta, url) in slug_to_link.items():
             if slug.lower() in line.lower() and len(line) > 40:
                 line += f"\n\n> **[{cta}]({url})**\n"
                 injected += 1
                 break
-
         result_lines.append(line)
-
     return "\n".join(result_lines)
 
 
