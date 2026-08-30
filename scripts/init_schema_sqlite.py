@@ -37,9 +37,21 @@ _OPERATOR_URL: str = os.environ.get("DATABASE_URL", "")
 
 
 def _database_url() -> str:
-    """Read operator's DATABASE_URL, or default to local sqlite file at repo root."""
+    """Read operator's DATABASE_URL, or default to local sqlite file at repo root.
+
+    DDL is emitted via the *sync* engine below, so we MUST strip ``+aiosqlite``
+    (the async dialect marker) — otherwise ``create_engine()`` builds an
+    aiosqlite-backed engine that tries to ``await_only()`` during
+    ``engine.connect()`` and blows up with
+    ``sqlalchemy.exc.MissingGreenlet: greenlet_spawn has not been called``.
+
+    See fly.io deploy log 2026-08-30 (init_schema_sqlite.py:84) — the
+    production DATABASE_URL is ``sqlite+aiosqlite:////data/auto_post.db``
+    and the async marker must be stripped before DDL emit.
+    """
     if _OPERATOR_URL.startswith("sqlite"):
-        return _OPERATOR_URL
+        # Strip the async dialect marker so the sync engine can connect.
+        return _OPERATOR_URL.replace("sqlite+aiosqlite", "sqlite", 1)
     # Default: local file at repo root
     db_path = os.path.join(_REPO_ROOT, "auto_post.db")
     return f"sqlite:///{db_path}"
