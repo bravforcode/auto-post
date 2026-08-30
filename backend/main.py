@@ -27,13 +27,15 @@ from backend.app.structlog_setup import configure_logging
 
 # Configure structured JSON logging before anything else writes logs.
 configure_logging(settings.env)
-from backend.api.content_engine import router as content_router
+from backend.api.content_engine import funnel_router, router as content_router
 from backend.api.social import reels_router, social_router
 from backend.models.content_engine import (
     AffiliateClick,
     AffiliateProgram,
     ContentArticle,
     ContentKeyword,
+    FunnelEvent,
+    ProcessedStripeEvent,
     RevenueSnapshot,
 )
 from backend.models.ml import EmbeddingCache, PromptVersion
@@ -52,6 +54,8 @@ _STARTUP_TABLES = [
     AffiliateProgram.__table__,
     AffiliateClick.__table__,
     RevenueSnapshot.__table__,
+    FunnelEvent.__table__,
+    ProcessedStripeEvent.__table__,
     SocialPost.__table__,
     ReelQueueItem.__table__,
     ApprovalAuditLog.__table__,
@@ -196,6 +200,7 @@ app.add_middleware(
 install_middleware(app)
 
 app.include_router(content_router, prefix="/api/v1")
+app.include_router(funnel_router, prefix="/api/v1")
 app.include_router(social_router, prefix="/api/v1")
 app.include_router(reels_router, prefix="/api/v1")
 

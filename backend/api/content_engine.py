@@ -1,13 +1,17 @@
 """Content Engine API routes for the APEX funnel pipeline."""
 import asyncio
+import logging
+import uuid as _uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+logger = logging.getLogger(__name__)
 
 from backend.app.database import get_db
 from backend.app.auth import Principal, get_current_user_from_token, get_optional_user, require_role
@@ -731,3 +735,48 @@ apply_limits(
         "/publish": LIMIT_WRITE_LIGHT,
     },
 )
+
+
+# =============================================================================
+# Funnel ingestion (Task 4 of monetization v1 plan)
+# =============================================================================
+from backend.models.content_engine import FunnelEvent as _FunnelEvent  # local alias to avoid shadow
+
+funnel_router = APIRouter(prefix="/funnel", tags=["funnel"])
+
+
+class FunnelEventIn(BaseModel):
+    """Schema matches the audited funnel bundle payload (2026-08-30).
+
+    Accepts any event_type string for forward-compat with future funnel events.
+    """
+    organization_id: str
+    event_type: str
+    metadata_json: dict[str, Any] = Field(default_factory=dict)
+
+
+_MONETIZATION_EVENT_TYPES = frozenset({"purchase", "checkout_completed"})
+
+
+@funnel_router.post("/events")
+async def post_funnel_event(
+    payload: FunnelEventIn,
+    db: DbSession,
+) -> dict:
+    """Persist funnel front-end analytics events.
+
+    For unknown event_types: still return 200 so the funnel SPA does not
+    surface a 404 to the user. The event is recorded for analytics.
+    """
+    ev = _FunnelEvent(
+        id=str(_uuid.uuid4()),
+        event_type=payload.event_type,
+        organization_id=payload.organization_id,
+        metadata_json=payload.metadata_json,
+    )
+    db.add(ev)
+    await db.commit()
+    is_monetization = payload.event_type in _MONETIZATION_EVENT_TYPES
+    if is_monetization:
+        logger.info("funnel monetization event: %s", payload.event_type)
+    return {"status": "ok", "monetization": is_monetization}
