@@ -42,7 +42,6 @@ COPY --from=builder /install /usr/local
 COPY --chown=app:app backend/ /app/backend/
 COPY --chown=app:app automation/ /app/automation/
 COPY --chown=app:app scripts/ /app/scripts/
-COPY --chown=app:app tools/ /app/tools/
 COPY --chown=app:app alembic/ /app/alembic/
 COPY --chown=app:app alembic.ini /app/alembic.ini
 COPY --chown=app:app requirements.txt /app/requirements.txt

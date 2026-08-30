@@ -23,6 +23,13 @@ venv/
 .env/
 .venv/
 
+# CRITICAL: never copy secrets
+.env
+.env.*
+*.pem
+*.key
+secrets/
+
 # IDE / editor
 .idea/
 .vscode/
@@ -54,3 +61,6 @@ clips/shot__source_demo__from_0s.mp4
 clips/source_demo.mp4
 clips/captions.json
 clips/.gitkeep
+
+# Tools: local dev only, contains platform-specific binaries (e.g. stripe-cli.exe)
+tools/

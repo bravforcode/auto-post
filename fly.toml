@@ -1,7 +1,7 @@
 # Fly.io config for auto-post
 # https://fly.io/docs/reference/configuration/
 
-app = "auto-post"
+app = "auto-post-th"
 primary_region = "sin"  # Singapore — closest to Thai users, low latency for TH/SEA
 kill_signal = "SIGINT"
 kill_timeout = "5s"
@@ -13,7 +13,7 @@ kill_timeout = "5s"
   PORT = "8000"
   ENV = "production"
   # DATABASE_URL is set via `fly secrets set DATABASE_URL=...` — never commit
-  AUTO_POST_BASE_URL = "https://auto-post.fly.dev"
+  AUTO_POST_BASE_URL = "https://auto-post-th.fly.dev"
 
 [experimental]
   # Required for SQLite-on-volume (free tier: 1GB persistent)

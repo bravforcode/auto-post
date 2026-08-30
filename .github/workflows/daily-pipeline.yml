@@ -1,0 +1,46 @@
+name: daily-pipeline
+
+# Runs the daily content pipeline against the live Fly.io app.
+# Why: cheap + reliable cron (GitHub's free tier = 2000 min/month for private
+# repos, unlimited for public). Hits /api/v1/content/generate + checks
+# /healthz + verifies the auto-post-th fly app is alive.
+
+on:
+  schedule:
+    # 09:00 UTC = 16:00 ICT (Thai). 7/week ~ 0.1% of free tier budget.
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+    # Manual trigger from GitHub UI for ad-hoc runs.
+
+permissions:
+  contents: read
+
+jobs:
+  daily-pipeline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Trigger content generation
+        run: |
+          RESP=$(curl -sS -w "\n%{http_code}" -X POST \
+            -H "Content-Type: application/json" \
+            -d '{"date":"'$(date -u +%Y-%m-%d)'","force":false}' \
+            "${{ vars.AUTO_POST_BASE_URL }}/api/v1/content/generate")
+          echo "$RESP"
+          HTTP_CODE=$(echo "$RESP" | tail -n1)
+          if [ "$HTTP_CODE" -lt 200 ] || [ "$HTTP_CODE" -ge 300 ]; then
+            echo "ERROR: content generation returned $HTTP_CODE"
+            exit 1
+          fi
+
+      - name: Smoke-test /healthz
+        run: |
+          RESP=$(curl -sS -w "\n%{http_code}" \
+            "${{ vars.AUTO_POST_BASE_URL }}/healthz")
+          echo "$RESP"
+          HTTP_CODE=$(echo "$RESP" | tail -n1)
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "ERROR: /healthz returned $HTTP_CODE"
+            exit 1
+          fi
