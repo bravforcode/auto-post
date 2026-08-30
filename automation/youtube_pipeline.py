@@ -119,16 +119,39 @@ async def publish(reel_ids: list[str]) -> list[tuple[str, dict]]:
 
 
 async def run(args) -> list[str]:
-    clips = await plan_new_clips()
-    if not args.enqueue or not clips:
-        print("[done] dry-run plan only — add --enqueue [--auto-approve] --publish to execute")
-        return []
-    ids = await enqueue(clips, args.auto_approve)
-    # Release pooled connections bound to THIS loop — the publish task runs in
-    # its own asyncio.run() and must create fresh ones.
-    from backend.app.database import engine
+    """Returns list of reel_ids to publish.
 
-    await engine.dispose()
+    - If new clips exist: enqueue them, approve, return their IDs.
+    - Always also include all existing rows with status='ready' (so a re-run
+      picks up approved reels that haven't been published yet — recovery
+      from quota errors or transient failures).
+    """
+    from sqlalchemy import select
+    from backend.models.social import ReelQueueItem
+
+    clips = await plan_new_clips()
+    ids: list[str] = []
+    if args.enqueue and clips:
+        ids = await enqueue(clips, args.auto_approve)
+        from backend.app.database import engine
+        await engine.dispose()
+
+    # Also pick up any 'ready' reels that haven't been published yet
+    # (so --publish on a re-run resumes pending work).
+    async with _db_session_factory()() as db:
+        ready = (await db.execute(
+            select(ReelQueueItem.id).where(
+                ReelQueueItem.status == "ready",
+                ReelQueueItem.youtube_video_id.is_(None),
+            )
+        )).scalars().all()
+    ready_ids = [r for r in ready if r not in ids]
+    if ready_ids:
+        print(f"[resume] {len(ready_ids)} already-ready reel(s) queued for publish")
+        ids.extend(ready_ids)
+
+    if not ids:
+        print("[done] dry-run plan only - no new clips and no ready reels")
     return ids
 
 
