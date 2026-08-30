@@ -445,4 +445,24 @@ the one-liners above are sufficient for the 3-day pilot.
 
 ---
 
-## 10. ENABLE_TENANT_SCOPING silently leaking rows
+## 10. Funnel events not landing in DB
+
+**Symptom:** `funnel_events` table is empty even though users visit the funnel; or `revenue_snapshots` is empty after a Stripe checkout.
+
+**Cause:** As of 2026-08-30, the funnel SPA at `https://graxia-os-funnel.vercel.app/` posts to `POST /api/v1/funnel/events` and Stripe posts to `POST /api/v1/funnel/stripe-webhook`. If auto-post is not running, or those routes are missing, every event is silently dropped.
+
+**Fix:**
+
+1. Confirm auto-post is up: `curl http://localhost:8000/api/v1/content/stats` returns 200
+2. Confirm routes exist:
+   - `curl -X POST http://localhost:8000/api/v1/funnel/events -H "Content-Type: application/json" -d '{"organization_id":"00000000-0000-0000-0000-000000000001","event_type":"test","metadata_json":{}}'`
+     - Expected: `{"status":"ok"}`
+   - `curl -I http://localhost:8000/api/v1/funnel/stripe-webhook` (any POST without signature will 400 — confirms route exists)
+3. If 404: routes are not mounted. Check `backend/main.py` includes `funnel_router` (for `/funnel/*`).
+4. Confirm `STRIPE_WEBHOOK_SECRET` is set: `grep STRIPE_WEBHOOK_SECRET .env`
+5. Confirm Stripe Dashboard webhook points to `https://<your-domain>/api/v1/funnel/stripe-webhook` (production), or `stripe listen` is running (dev).
+6. Confirm `_STARTUP_TABLES` in `backend/main.py` includes both `FunnelEvent` and `ProcessedStripeEvent` — without these, the tables won't be created at boot, and the webhook will 500 on `no such table`.
+
+**Related section:** /go/<slug> redirect (added in Task 6) — if `affiliate_clicks` table is empty after content goes live, check `go_router` is mounted in `main.py` (no prefix).
+
+**DEFERRED (operator action):** Confirm funnel-side Stripe Checkout Session function exists. The funnel bundle does NOT call Stripe directly (no client-side Stripe.js observed in 2026-08-30 audit). The funnel likely has a Vercel serverless function at `/api/checkout-session` or similar. If you cannot find it in the funnel repo, add `POST /api/v1/funnel/checkout-session` in `backend/api/content_engine.py` and point the funnel to it. Track in `docs/MONETIZATION.md`.
