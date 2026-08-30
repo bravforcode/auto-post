@@ -152,6 +152,13 @@ class Settings(BaseSettings):
     # signed by nothing — anyone who learns the URL can trigger a rebuild.
     site_rebuild_webhook_secret: str = ""
 
+    # --- Stripe (funnel webhook receiver) ---
+    # Empty by default — open-mode safe. Set via env or .env file.
+    # Used by /api/v1/funnel/stripe-webhook to verify HMAC and process events.
+    stripe_secret_key: str = ""
+    stripe_webhook_secret: str = ""
+    stripe_publishable_key: str = ""
+
     # --- R2 / S3 media upload (spec §2.5 MediaService.upload_to_r2) ---
     r2_account_id: str = ""
     r2_access_key_id: str = ""
