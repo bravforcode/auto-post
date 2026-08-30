@@ -310,3 +310,44 @@ class RevenueSnapshot(Base):
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class FunnelEvent(Base):
+    """Funnel front-end analytics events (lead_capture, view_product, etc.).
+
+    Populated by POST /api/v1/funnel/events from the Vercel-hosted funnel
+    SPA. Any event_type string is accepted for forward-compat — unknown
+    types are logged but not processed (per monetization v1 spec §Path 2).
+
+    Added in Task 2 of monetization v1 plan.
+    """
+    __tablename__ = "funnel_events"
+
+    id: Mapped[UUIDType] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid.uuid4())
+    )
+    tenant_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    organization_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    metadata_json: Mapped[dict | None] = mapped_column(JSONB_SAFE, default=dict)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class ProcessedStripeEvent(Base):
+    """Stripe webhook event-id dedup table (idempotency).
+
+    Stripe retries deliveries on 5xx; we store event.id on first process.
+    Duplicate webhook deliveries get a 200 + skip (no double-charge
+    counting).
+
+    Added in Task 2 of monetization v1 plan.
+    """
+    __tablename__ = "processed_stripe_events"
+
+    event_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
