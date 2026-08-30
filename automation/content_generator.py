@@ -22,16 +22,22 @@ PRODUCTS = [
     {"name": "คอร์ส AI สำหรับธุรกิจ", "price": "499", "slug": "ai-business-course", "url": "https://graxia-os-funnel.vercel.app"},
 ]
 
+# Funnel + affiliate links for content (Task 9 of monetization v1 plan)
+FUNNEL_PRODUCT_URL = "https://graxia-os-funnel.vercel.app/p/ai-prompt-pack"
+AFFILIATE_GO_SLUG = "/go/test-slug"
+FUNNEL_CTA_SUFFIX = f"\n\nชิงค์ซื้อ: {FUNNEL_PRODUCT_URL}"
+AFFILIATE_CTA_SUFFIX = f"\n\nอ่านเพิ่มเติม: {AFFILIATE_GO_SLUG}"
+
 # ── Template-based copy (works without any API key) ────────────────────────
 TIKTOK_SCRIPTS = [
-    "พรอมต์ AI ที่ใช้ทุกวัน — \"คุณคือนักการตลาด SME ไทย...\" วิธีนี้ทำให้เขียนคอนเทนต์เร็ว 5 เท่า มีอีก 49 พรอมต์ในโปรไฟล์ #AI #promptไทย",
-    "ฟรีแลนซ์ใช้ AI ทำงานเร็ว 2 เท่า — 3 งานที่ AI ทำแทนได้: เขียนแคปชัน สรุปไฟล์ ตอบลูกค้า #freelancerไทย #AI",
+    "พรอมต์ AI ที่ใช้ทุกวัน — \"คุณคือนักการตลาด SME ไทย...\" วิธีนี้ทำให้เขียนคอนเทนต์เร็ว 5 เท่า มีอีก 49 พรอมต์ในโปรไฟล์ #AI #promptไทย" + FUNNEL_CTA_SUFFIX,
+    "ฟรีแลนซ์ใช้ AI ทำงานเร็ว 2 เท่า — 3 งานที่ AI ทำแทนได้: เขียนแคปชัน สรุปไฟล์ ตอบลูกค้า #freelancerไทย #AI" + AFFILIATE_CTA_SUFFIX,
     "3 ความผิดพลาดของการใช้ ChatGPT — ไม่บอกบทบาท ไม่ให้บริบท ไม่ระบุรูปแบบ แก้ได้ใน 1 นาที #ChatGPT #AIไทย",
 ]
 
 FB_POSTS = [
-    "ให้ความรู้: AI ไม่ได้แย่งงาน — คนที่ใช้ AI เป็นจะรับงานได้มากขึ้น ตัวอย่างพรอมต์ที่ใช้จริงในคอมเมนต์ครับ",
-    "แจกฟรี! Checklist เปิดร้านออนไลน์ 30 วัน — ดาวน์โหลดได้ที่ลิงก์ (ไม่มีค่าใช้จ่าย) #ธุรกิจออนไลน์",
+    "ให้ความรู้: AI ไม่ได้แย่งงาน — คนที่ใช้ AI เป็นจะรับงานได้มากขึ้น ตัวอย่างพรอมต์ที่ใช้จริงในคอมเมนต์ครับ" + FUNNEL_CTA_SUFFIX,
+    "แจกฟรี! Checklist เปิดร้านออนไลน์ 30 วัน — ดาวน์โหลดได้ที่ลิงก์ (ไม่มีค่าใช้จ่าย) #ธุรกิจออนไลน์" + AFFILIATE_CTA_SUFFIX,
     "โพลล์: คุณใช้ AI ทำงานประจำวันไหม? 👍 ใช้ทุกวัน / ❤️ ใช้บางงาน / 😮 สนใจ / 🔥 ยังไม่ได้ผล",
 ]
 
