@@ -466,3 +466,50 @@ the one-liners above are sufficient for the 3-day pilot.
 **Related section:** /go/<slug> redirect (added in Task 6) — if `affiliate_clicks` table is empty after content goes live, check `go_router` is mounted in `main.py` (no prefix).
 
 **DEFERRED (operator action):** Confirm funnel-side Stripe Checkout Session function exists. The funnel bundle does NOT call Stripe directly (no client-side Stripe.js observed in 2026-08-30 audit). The funnel likely has a Vercel serverless function at `/api/checkout-session` or similar. If you cannot find it in the funnel repo, add `POST /api/v1/funnel/checkout-session` in `backend/api/content_engine.py` and point the funnel to it. Track in `docs/MONETIZATION.md`.
+
+## 11. Simulate Stripe webhook without real charge (verification only)
+
+**Use case:** Verify the webhook code path (HMAC signature, idempotency, RevenueSnapshot upsert) without spending money or installing the Stripe CLI.
+
+**Tool:** `C:\auto-post\tools\simulate_stripe_webhook.py` — generates a valid `checkout.session.completed` event with real HMAC-SHA256 signature, posts to the local webhook endpoint. **No real money charged** — this is code-path verification only.
+
+**Prereqs:**
+1. `STRIPE_WEBHOOK_SECRET` set in `.env` (any value, even `whsec_test_anything`)
+2. uvicorn running on port 8000: `Start-Process tools\start_uvicorn.cmd`
+3. `tools\init_schema_sqlite.py` has been run (so `revenue_snapshots`, `processed_stripe_events` tables exist)
+
+**Usage:**
+
+```powershell
+# Default: $1.00 USD, random event_id
+.\venv\Scripts\python.exe tools\simulate_stripe_webhook.py
+
+# Specific amount + currency
+.\venv\Scripts\python.exe tools\simulate_stripe_webhook.py --amount 14900 --currency thb
+
+# Re-send same event (tests idempotency — should mark `idempotent: true`)
+.\venv\Scripts\python.exe tools\simulate_stripe_webhook.py --event-id evt_test_001
+
+# With program_slug (also logs AffiliateClick for /go/test-slug)
+.\venv\Scripts\python.exe tools\simulate_stripe_webhook.py --program-slug test-slug
+```
+
+**What it verifies:**
+- HMAC-SHA256 signature verification (production-grade, cross-validated against `stripe.WebhookSignature.verify_header`)
+- Idempotency: same `event.id` twice → 200 + `{"idempotent": true}`, no double-charge
+- `RevenueSnapshot` upsert: same-day events accumulate (`total_revenue` adds)
+- `AffiliateClick` logged when `metadata.program_slug` is set
+- `/api/v1/content/stats` reflects DB state correctly
+
+**What it does NOT verify:**
+- That Stripe API actually sends events in this exact format (no live integration)
+- Stripe SDK parsing of real webhook deliveries
+- The funnel frontend → `/api/v1/funnel/events` path (that's a different endpoint)
+
+**Cleanup after simulation:**
+```powershell
+# Wipe test data, keep PLACEHOLDER affiliate program
+.\venv\Scripts\python.exe -c "import sqlite3; con=sqlite3.connect('auto_post.db'); c=con.cursor(); c.execute('DELETE FROM revenue_snapshots'); c.execute('DELETE FROM processed_stripe_events'); c.execute('DELETE FROM funnel_events'); c.execute('DELETE FROM affiliate_clicks'); con.commit(); con.close()"
+```
+
+**Added 2026-08-30 as part of monetization v1 verification.**
