@@ -19,6 +19,7 @@ from backend.app.config import settings
 from backend.app.rate_limit import LIMIT_WRITE_HEAVY, LIMIT_WRITE_LIGHT, apply_limits
 from backend.app.tenant import scoped_query, scope_insert
 from backend.models.content_engine import (
+    AFFILIATE_STATUS_ACTIVE,
     AffiliateClick,
     AffiliateProgram,
     ContentArticle,
@@ -860,3 +861,54 @@ async def post_stripe_webhook(
 
     await db.commit()
     return {"status": "ok"}
+
+
+# =============================================================================
+# Affiliate link cloaker: GET /go/<slug> (Task 6 of monetization v1 plan)
+# =============================================================================
+import re as _re
+
+from fastapi.responses import RedirectResponse
+
+from backend.models.content_engine import AffiliateClick
+
+go_router = APIRouter(tags=["affiliate"])
+
+# Slug regex: prevents open-redirect via weird slugs.
+# Allows: lowercase letters, digits, hyphens, 1-64 chars.
+_SLUG_RE = _re.compile(r"^[a-z0-9-]{1,64}$")
+
+
+@go_router.get("/go/{slug}")
+async def go_redirect(
+    slug: str,
+    request: Request,
+    db: DbSession,
+) -> RedirectResponse:
+    """Affiliate link cloaker: /go/<slug> -> 302 to program.base_url.
+
+    - Slug validated against ^[a-z0-9-]{1,64}$ (prevents open-redirect).
+    - Only ACTIVE programs redirect (paused/broken -> 404).
+    - Every click writes an AffiliateClick row for analytics.
+    """
+    if not _SLUG_RE.match(slug):
+        raise HTTPException(status_code=404, detail="not found")
+
+    program = await db.scalar(
+        select(AffiliateProgram).where(
+            AffiliateProgram.slug == slug,
+            AffiliateProgram.status == AFFILIATE_STATUS_ACTIVE,
+        )
+    )
+    if program is None:
+        raise HTTPException(status_code=404, detail="program not configured")
+
+    db.add(AffiliateClick(
+        id=str(_uuid.uuid4()),
+        program_id=program.id,
+        program_slug=slug,
+        referrer=request.headers.get("referer"),
+    ))
+    await db.commit()
+
+    return RedirectResponse(url=program.base_url, status_code=302)

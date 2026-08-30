@@ -27,7 +27,7 @@ from backend.app.structlog_setup import configure_logging
 
 # Configure structured JSON logging before anything else writes logs.
 configure_logging(settings.env)
-from backend.api.content_engine import funnel_router, router as content_router
+from backend.api.content_engine import funnel_router, go_router, router as content_router
 from backend.api.social import reels_router, social_router
 from backend.models.content_engine import (
     AffiliateClick,
@@ -203,6 +203,7 @@ app.include_router(content_router, prefix="/api/v1")
 app.include_router(funnel_router, prefix="/api/v1")
 app.include_router(social_router, prefix="/api/v1")
 app.include_router(reels_router, prefix="/api/v1")
+app.include_router(go_router)  # no prefix — exact path /go/<slug>
 
 
 @app.get("/healthz")
