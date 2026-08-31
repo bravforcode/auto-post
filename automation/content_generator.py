@@ -61,21 +61,133 @@ def gen_templated() -> dict:
 
 
 def gen_with_ai() -> dict:
-    """Full AI copy (requires OPENAI_API_KEY). Falls back to templates on any failure.
+    """Full AI copy. Tries OpenAI first, then free providers (Groq/Gemini),
+    then templates on any failure.
 
     Kill switch: if AI_DAILY_CAP_USD is set to 0 (or any value <= the
     cost of a single chat call), the operator has flipped the
-    "stop AI spend" switch. We must NOT call OpenAI; fall back to
+    "stop AI spend" switch. We must NOT call any provider; fall back to
     templates before opening a network connection. This makes the
     rollback documented in RUNBOOK section 9 / Switch B take
     effect on the very next cron tick, regardless of whether
     previous calls left any state.
     """
-    import httpx
+    # Kill switch — applies to ALL providers, not just OpenAI.
+    cap_usd = float(os.environ.get("AI_DAILY_CAP_USD", "5") or "5")
+    if cap_usd <= 0:
+        print(
+            "AI cap is 0 (AI_DAILY_CAP_USD); falling back to templates. "
+            "This is the operator's kill switch from RUNBOOK section 9 / Switch B.",
+            flush=True,
+        )
+        return gen_templated()
 
     key = os.environ.get("OPENAI_API_KEY", "")
     if not key:
+        # No OpenAI key — try free providers (Groq/Gemini).
+        return _gen_with_free_providers()
+
+    # OpenAI path — on any failure or malformed response, fall to templates
+    # (do NOT silently try free providers when the operator explicitly set
+    # OPENAI_API_KEY; bad OpenAI response means "fix your key or wait", not
+    # "use a different provider").
+    return _gen_with_openai(key)
+
+
+def _gen_with_openai(key: str) -> dict:
+    """OpenAI path. Returns the full result dict on success, or template
+    fallback on any error/malformed-response.
+
+    Kept as a separate function so the main gen_with_ai() reads top-down
+    (kill switch → OpenAI → free → templates) without nested try/except.
+    Imports httpx at module scope so existing tests that monkeypatch
+    `httpx.post` at module level still work.
+    """
+    import httpx as _httpx
+
+    prompts = [
+        "เขียนสคริปต์ TikTok 30-45 วินาที ภาษาไทย โปรโมทสินค้าดิจิทัล 'AI Prompt Pack' ราคา 149 บาท เนื้อหา: สาธิต 1 พรอมต์ที่ใช้ทำงานจริง ลงท้าย CTA ให้คลิกลิงก์ในโปรไฟล์",
+        "เขียนโพสต์ Facebook ให้ความรู้เรื่องการใช้ AI ทำงาน สำหรับกลุ่มฟรีแลนซ์ไทย 150-200 คำ ภาษาไทยเป็นกันเอง ไม่ใช่โฆษณาตรงๆ",
+        "เขียนบทความบล็อกภาษาไทย 600-800 คำ หัวข้อ 'AI สำหรับ SME ไทย: เริ่มใช้จริงใน 7 วัน' พร้อม SEO keyword และ CTA ท้ายบทความ",
+    ]
+    item_channels = ["tiktok", "facebook", "blog"]
+    try:
+        items: list[dict] = []
+        for i, prompt in enumerate(prompts, 1):
+            r = _httpx.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}"},
+                json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": prompt}], "max_tokens": 900},
+                timeout=60,
+            )
+            if r.status_code == 429:
+                print(
+                    f"OpenAI 429 (rate limit hit, retry tomorrow) - falling back "
+                    f"to templates. This is the operator's daily-cap kill "
+                    f"switch in the spec.",
+                    flush=True,
+                )
+                return gen_templated()
+            if r.status_code >= 500:
+                print(
+                    f"OpenAI {r.status_code} (server error) - falling back to templates",
+                    flush=True,
+                )
+                return gen_templated()
+            if hasattr(r, "raise_for_status"):
+                r.raise_for_status()
+            data = r.json()
+            if not data.get("choices"):
+                print(
+                    "OpenAI 200 with no choices - falling back to templates",
+                    flush=True,
+                )
+                return gen_templated()
+            body = data["choices"][0].get("message", {}).get("content", "")
+            if not body:
+                print("OpenAI 200 with empty content - falling back to templates", flush=True)
+                return gen_templated()
+            channel = item_channels[i - 1] if i - 1 < len(item_channels) else "facebook"
+            items.append({"channel": channel, "title": f"AI item {i}", "body": body, "status": "queue", "date": date.today().isoformat()})
+        return {"generated_at": date.today().isoformat(), "items": items}
+    except Exception as exc:  # noqa: BLE001
+        print(f"AI item failed ({exc}) - using template fallback")
         return gen_templated()
+
+
+def _gen_with_free_providers() -> dict:
+    """Free-tier path: Groq → Gemini → templates. Used when no OPENAI key.
+
+    Bootstrap sys.path so `backend.app.ai.free_llm` resolves when this
+    script is run from anywhere (CI, cron, manual). If the import fails
+    (e.g. module missing), fall through to templates.
+    """
+    import sys
+    from pathlib import Path
+    _REPO = Path(__file__).resolve().parent.parent
+    if str(_REPO) not in sys.path:
+        sys.path.insert(0, str(_REPO))
+    try:
+        from backend.app.ai.free_llm import try_generate_text
+    except ImportError as exc:
+        print(f"free_llm import failed ({exc}); using templates")
+        return gen_templated()
+
+    prompts = [
+        "เขียนสคริปต์ TikTok 30-45 วินาที ภาษาไทย โปรโมทสินค้าดิจิทัล 'AI Prompt Pack' ราคา 149 บาท เนื้อหา: สาธิต 1 พรอมต์ที่ใช้ทำงานจริง ลงท้าย CTA ให้คลิกลิงก์ในโปรไฟล์",
+        "เขียนโพสต์ Facebook ให้ความรู้เรื่องการใช้ AI ทำงาน สำหรับกลุ่มฟรีแลนซ์ไทย 150-200 คำ ภาษาไทยเป็นกันเอง ไม่ใช่โฆษณาตรงๆ",
+        "เขียนบทความบล็อกภาษาไทย 600-800 คำ หัวข้อ 'AI สำหรับ SME ไทย: เริ่มใช้จริงใน 7 วัน' พร้อม SEO keyword และ CTA ท้ายบทความ",
+    ]
+    item_channels = ["tiktok", "facebook", "blog"]
+    items: list[dict] = []
+    for i, prompt in enumerate(prompts, 1):
+        body = try_generate_text(prompt, max_tokens=900, temperature=0.8)
+        if not body:
+            print(f"AI item {i} failed (all providers) - using template fallback")
+            return gen_templated()
+        channel = item_channels[i - 1] if i - 1 < len(item_channels) else "facebook"
+        items.append({"channel": channel, "title": f"AI item {i}", "body": body, "status": "queue", "date": date.today().isoformat()})
+    return {"generated_at": date.today().isoformat(), "items": items}
 
     # Kill switch — check the operator-configured cap before we
     # open a network connection. Without this, the cap is only

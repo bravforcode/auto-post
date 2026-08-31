@@ -33,6 +33,10 @@ class _FakeResponse:
             raise ValueError("not json")
         return self._body
 
+    def raise_for_status(self):
+        if 400 <= self.status_code < 600:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
 
 def test_openai_429_rate_limit_message(monkeypatch):
     """When OpenAI returns 429, gen_with_ai must surface a clear

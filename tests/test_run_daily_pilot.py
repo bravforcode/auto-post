@@ -194,6 +194,10 @@ def _canned_response(url: str, kw: dict):
                 return {"id": "fake_ad_345"}
             return {"ok": True}
 
+        def raise_for_status(self_inner):
+            if 400 <= self_inner.status_code < 600:
+                raise RuntimeError(f"HTTP {self_inner.status_code}")
+
     return _Resp()
 
 

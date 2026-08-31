@@ -41,6 +41,49 @@ def _db_session_factory():
     return AsyncSessionLocal
 
 
+async def auto_fetch_stock_clips(topics: list[str]) -> list[Path]:
+    """Download stock footage for given topics if no .mp4 in CLIPS_DIR.
+
+    Why: lets the pipeline run end-to-end with zero local content files.
+    Operator seeds the topic list (e.g. "ai tools thai", "coding setup")
+    and the pipeline downloads one clip per topic. Pexels free tier
+    (200 req/hr, 20K/mo) is plenty for 3-5 topics/day.
+    """
+    import sys
+    from pathlib import Path as _P
+    _repo = _P(__file__).resolve().parent.parent
+    if str(_repo) not in sys.path:
+        sys.path.insert(0, str(_repo))
+
+    existing = list(CLIPS_DIR.glob("*.mp4"))
+    if existing:
+        print(f"[fetch] {len(existing)} clip(s) already in {CLIPS_DIR}, skip")
+        return []
+
+    try:
+        from backend.app.ai.stock_footage import fetch_clip
+    except ImportError as exc:
+        print(f"[fetch] stock_footage import failed ({exc}); skipping fetch")
+        return []
+
+    downloaded: list[Path] = []
+    for topic in topics:
+        if not topic:
+            continue
+        print(f"[fetch] searching Pexels for '{topic}'...")
+        try:
+            path = fetch_clip(topic, CLIPS_DIR, min_duration_sec=10, orientation="portrait")
+        except Exception as exc:
+            print(f"[fetch] '{topic}' error: {exc}")
+            path = None
+        if path:
+            downloaded.append(path)
+            print(f"[fetch]   saved -> {path.name}")
+        else:
+            print(f"[fetch]   no clip for '{topic}' (no PEXELS_API_KEY or no match)")
+    return downloaded
+
+
 async def plan_new_clips() -> list[Path]:
     """clips/*.mp4 that have no reels_queue row with a youtube_video_id yet."""
     from sqlalchemy import select
@@ -130,6 +173,12 @@ async def run(args) -> list[str]:
     from backend.models.social import ReelQueueItem
 
     clips = await plan_new_clips()
+    # If --auto-fetch was passed and clips/ is empty, try downloading stock
+    # footage first. Idempotent: if clips already exist, this is a no-op.
+    if args.auto_fetch and not clips:
+        topics = [t.strip() for t in (args.fetch_topics or "").split(",") if t.strip()]
+        await auto_fetch_stock_clips(topics)
+        clips = await plan_new_clips()  # re-plan with newly fetched clips
     ids: list[str] = []
     if args.enqueue and clips:
         ids = await enqueue(clips, args.auto_approve)
@@ -217,6 +266,16 @@ def main() -> None:
     # matching env var) so a misconfigured cron or shell typo can't
     # silently ship a half-edited clip. Same shape as the meta_poster
     # and clip_poster confirm gates (see commit 1c27972).
+    ap.add_argument(
+        "--auto-fetch",
+        action="store_true",
+        help="download stock footage from Pexels for the --fetch-topics list (or default topics) when clips/ is empty",
+    )
+    ap.add_argument(
+        "--fetch-topics",
+        default="ai tools thai,coding laptop,technology abstract,workspace creative,modern office",
+        help="comma-separated topics for --auto-fetch (uses Pexels API; needs PEXELS_API_KEY)",
+    )
     ap.add_argument(
         "--yes",
         action="store_true",
