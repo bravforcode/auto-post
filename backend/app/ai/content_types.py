@@ -83,3 +83,6 @@ class VideoScene:
     text_overlay: str | None = None  # Thai/English text to overlay (Pillow)
     duration_sec: int = 5
     voiceover_text: str | None = None  # TTS line
+
+    def to_dict(self) -> dict:
+        return asdict(self)

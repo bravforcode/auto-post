@@ -81,6 +81,22 @@ def test_video_scene_has_required_fields():
     assert vs.duration_sec == 10
 
 
+def test_video_scene_to_dict():
+    from backend.app.ai.content_types import VideoScene
+
+    vs = VideoScene(
+        visual_query="cat",
+        text_overlay="แมว",
+        duration_sec=10,
+        voiceover_text="meow",
+    )
+    d = vs.to_dict()
+    assert d["visual_query"] == "cat"
+    assert d["text_overlay"] == "แมว"
+    assert d["duration_sec"] == 10
+    assert d["voiceover_text"] == "meow"
+
+
 def test_ai_package_exports_types():
     from backend.app.ai import BlogPost, Script, SocialCaption, VideoScene
 
