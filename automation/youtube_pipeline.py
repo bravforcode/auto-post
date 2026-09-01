@@ -261,6 +261,16 @@ def main() -> None:
     ap.add_argument("--enqueue", action="store_true", help="create reels_queue rows for new clips")
     ap.add_argument("--auto-approve", action="store_true", help="pending -> ready without human approval")
     ap.add_argument("--publish", action="store_true", help="run the real upload (needs OAuth creds)")
+    ap.add_argument(
+        "--auto-fetch",
+        action="store_true",
+        help="download stock footage from Pexels for the --fetch-topics list (or default topics) when clips/ is empty",
+    )
+    ap.add_argument(
+        "--fetch-topics",
+        default="ai tools thai,coding laptop,technology abstract,workspace creative,modern office",
+        help="comma-separated topics for --auto-fetch (uses Pexels API; needs PEXELS_API_KEY)",
+    )
     # --publish uploads the reel bytes to YouTube via OAuth and
     # creates a public video. Require explicit --yes (or the
     # matching env var) so a misconfigured cron or shell typo can't

@@ -29,9 +29,9 @@ echo [step 1] generate content... >> "%LOG_FILE%"
 "%VENV_PY%" "%ROOT%\automation\content_generator.py" >> "%LOG_FILE%" 2>&1
 if errorlevel 1 goto :err
 
-REM Step 2: Enqueue any new clips
+REM Step 2: Enqueue any new clips (--auto-fetch downloads stock footage if clips/ empty)
 echo [step 2] enqueue youtube... >> "%LOG_FILE%"
-"%VENV_PY%" "%ROOT%\automation\youtube_pipeline.py" --enqueue --auto-approve >> "%LOG_FILE%" 2>&1
+"%VENV_PY%" "%ROOT%\automation\youtube_pipeline.py" --enqueue --auto-approve --auto-fetch >> "%LOG_FILE%" 2>&1
 if errorlevel 1 goto :err
 
 REM Step 3: Publish if YOUTUBE tokens present (best effort)

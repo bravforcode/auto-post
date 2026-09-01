@@ -168,3 +168,66 @@ class AICostGuard:
             tenant=self.tenant_id or "default",
         )
         return current
+
+
+# ---------------------------------------------------------------------------
+# CostGuard — in-memory LLM cost tracker (Layer 1, AI Content Engine)
+# ---------------------------------------------------------------------------
+# Lightweight alternative to AICostGuard for the multi-provider
+# LLM client (Gemini/Groq/OpenAI). Does NOT touch Redis or Prometheus.
+# Use this when you need a hard kill switch (limit=0) or quick per-call
+# cost tracking without the full tenant scoping infrastructure.
+
+# Per-1M-token rates (input, output). Source: research file 2026-08-31.
+PROVIDER_RATES = {
+    "groq": (0.59, 0.79),
+    "gemini": (0.075, 0.30),
+    "openai": (0.15, 0.60),
+    "anthropic": (1.00, 5.00),
+}
+
+class CostGuard:
+    """Track daily LLM spend in-memory. Hard kill switch when limit=0."""
+
+    def __init__(self, daily_limit_usd: float = 5.0):
+        self._limit = daily_limit_usd
+        self._spent = 0.0
+
+    @property
+    def limit(self) -> float:
+        return self._limit
+
+    @property
+    def spent_today(self) -> float:
+        return self._spent
+
+    def set_limit(self, daily_limit_usd: float) -> None:
+        """Operator can adjust the cap at runtime (e.g. via env var)."""
+        self._limit = daily_limit_usd
+
+    def check_budget(self, estimated_cost_usd: float) -> bool:
+        """Return True if the estimated cost fits in the remaining daily budget."""
+        if self._limit <= 0:
+            return False  # kill switch
+        return (self._spent + estimated_cost_usd) <= self._limit
+
+    def estimate_cost(self, provider: str, input_tokens: int, output_tokens: int) -> float:
+        """Estimate cost in USD before calling."""
+        if provider not in PROVIDER_RATES:
+            return 0.0
+        in_rate, out_rate = PROVIDER_RATES[provider]
+        return (input_tokens / 1_000_000) * in_rate + (output_tokens / 1_000_000) * out_rate
+
+    def record_actual(self, provider: str, input_tokens: int, output_tokens: int) -> float:
+        """Record actual spend after a successful call. Returns cost in USD."""
+        cost = self.estimate_cost(provider, input_tokens, output_tokens)
+        self._spent += cost
+        logger.info(
+            "llm_cost provider=%s in=%d out=%d cost_usd=%.4f spent_today=%.4f",
+            provider, input_tokens, output_tokens, cost, self._spent,
+        )
+        return cost
+
+    def reset_daily(self) -> None:
+        """Reset at midnight. Call from cron or first-call-of-day check."""
+        self._spent = 0.0

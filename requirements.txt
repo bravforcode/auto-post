@@ -21,3 +21,8 @@ boto3>=1.34
 pytest>=8.0
 pytest-asyncio>=0.23
 stripe>=5.0
+
+# AI Content Engine (Layer 1, 2026-08-31)
+google-cloud-texttospeech>=2.16,<3  # Google TTS Neural2 Thai (free tier 1M chars/mo)
+gTTS>=2.5,<3                          # gTTS fallback (free, no key)
+Pillow>=10.0,<12                      # Image overlay for Thai text
