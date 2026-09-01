@@ -1,95 +1,68 @@
-"""Idempotent seed for AffiliateProgram rows.
-
-Ships with 1 PLACEHOLDER program (test-slug \u2192 https://example.com) so
-/go/test-slug works out of the box for verification.
-
-\u26a0\ufe0f REPLACE before production \u2014 operator only
-The example.com URL is a placeholder for /go/<slug> redirect smoke-testing.
-Before sending real traffic, replace base_url with a real affiliate link
-(operator must sign up for the network and paste their affiliate ID).
-
-Usage:
-    python scripts/seed_affiliate_programs.py            # idempotent
-    python scripts/seed_affiliate_programs.py --force    # update existing rows
-
-Added in Task 8 of monetization v1 plan.
-"""
+"""Seed default affiliate programs into the DB. Idempotent."""
 from __future__ import annotations
-
-import argparse
-import os
 import sys
+import os
+from pathlib import Path
 
-_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
+_REPO = Path(__file__).resolve().parent.parent
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
 
-# Mirror init_schema_sqlite.py: rewrite bare sqlite:// -> sqlite+aiosqlite://
-# so backend.app.database.create_async_engine can import. We then build our own
-# sync engine below using the operator's URL.
-_OPERATOR_URL: str = os.environ.get("DATABASE_URL", "")
-if _OPERATOR_URL.startswith("sqlite:///") and "+aiosqlite" not in _OPERATOR_URL:
-    os.environ["DATABASE_URL"] = "sqlite+aiosqlite" + _OPERATOR_URL[len("sqlite"):]
+from sqlalchemy import create_engine, text
+from backend.app.affiliates.catalog import seed_default_programs
 
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS affiliate_programs (
+    id VARCHAR(36) PRIMARY KEY,
+    slug VARCHAR(100) UNIQUE NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    network VARCHAR(100) NOT NULL,
+    category VARCHAR(100),
+    destination_url VARCHAR(2048) NOT NULL,
+    commission_type VARCHAR(50),
+    commission_value NUMERIC(8, 2) DEFAULT 0,
+    cookie_days INTEGER DEFAULT 30,
+    site VARCHAR(20) DEFAULT 'site_a',
+    status VARCHAR(20) DEFAULT 'active',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+"""
 
-from backend.app.config import settings
-import backend.models.content_engine  # noqa: F401  -- register tables
-from backend.models.content_engine import AffiliateProgram
+import uuid
 
-
-PLACEHOLDER_PROGRAMS = [
-    {
-        "id": "00000000-0000-0000-0000-000000000001",
-        "slug": "test-slug",
-        "name": "Test Program (PLACEHOLDER)",
-        "base_url": "https://example.com",
-        "status": "active",
-        "network": "placeholder",
-        "category": "test",
-        "site": "site_a",
-        "cta_text": "Try Test Program \u2192",
-        "trigger_keywords": ["test", "example"],
-    },
-]
-
-
-def _engine():
-    """Sync engine for seeding. Uses the operator's DATABASE_URL verbatim."""
-    url = _OPERATOR_URL or f"sqlite:///{_REPO_ROOT}/auto_post.db"
-    return create_engine(url)
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--force", action="store_true",
-                        help="update existing rows instead of skipping")
-    args = parser.parse_args()
-
-    engine = _engine()
-    inserted = 0
-    updated = 0
-    skipped = 0
-    with Session(engine) as session:
-        for spec in PLACEHOLDER_PROGRAMS:
-            existing = session.execute(
-                select(AffiliateProgram).where(AffiliateProgram.slug == spec["slug"])
-            ).scalar_one_or_none()
-            if existing is None:
-                session.add(AffiliateProgram(**spec))
-                inserted += 1
-            elif args.force:
-                for k, v in spec.items():
-                    setattr(existing, k, v)
-                updated += 1
-            else:
-                skipped += 1
-        session.commit()
-
-    print(f"OK: inserted={inserted} updated={updated} skipped={skipped}")
-    return 0
+def seed(db_url: str) -> int:
+    eng = create_engine(db_url)
+    with eng.begin() as conn:
+        conn.execute(text(SCHEMA))
+        for p in seed_default_programs():
+            conn.execute(
+                text("""INSERT OR IGNORE INTO affiliate_programs
+                    (id, slug, name, network, category, destination_url,
+                     commission_type, commission_value, cookie_days, site, status)
+                    VALUES (:id, :slug, :name, :network, :category, :url,
+                            :ctype, :cval, :cookie, :site, 'active')"""),
+                {
+                    "id": str(uuid.uuid4()),
+                    "slug": p["slug"],
+                    "name": p["name"],
+                    "network": p["network"],
+                    "category": p.get("category"),
+                    "url": p["destination_url"],
+                    "ctype": p["commission_type"],
+                    "cval": p["commission_value"],
+                    "cookie": p["cookie_days"],
+                    "site": p.get("site", "site_a"),
+                },
+            )
+        count = conn.execute(
+            text("SELECT COUNT(*) FROM affiliate_programs WHERE status='active'")
+        ).scalar()
+    return int(count or 0)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    url = os.environ.get("DATABASE_URL", "sqlite:///./auto_post.db")
+    # Strip the aiosqlite prefix for sync DDL
+    url = url.replace("sqlite+aiosqlite", "sqlite", 1)
+    n = seed(db_url=url)
+    print(f"Seeded {n} affiliate programs into {url}")
