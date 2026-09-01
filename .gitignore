@@ -34,6 +34,10 @@ scripts/bun_*.log
 .opencode/
 .opencode-data/
 .mcp_config*
+.swarm/
+Meta/
+logs/
+docs/trend_history/
 
 # Test-runner generated content (regenerated on every run; only the
 # latest matters). The 4 already-tracked files from 2026-08-25 stay
