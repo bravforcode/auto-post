@@ -158,7 +158,8 @@ def aggregate(scores: list[dict[str, Any]], expected_entries: int | None = None)
         groups[score["model"]].append(score)
     rows = []
     for model, values in sorted(groups.items()):
-        mean = lambda key: sum(float(item.get(key, 0.0)) for item in values) / len(values)
+        def mean(key: str) -> float:
+            return sum(float(item.get(key, 0.0)) for item in values) / len(values)
         transcript_accuracy = 1.0 - mean("transcript_cer")
         measured_score = (
             0.40 * transcript_accuracy

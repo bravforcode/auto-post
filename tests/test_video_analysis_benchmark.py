@@ -6,7 +6,6 @@ import pytest
 from evaluation.video_analysis_benchmark import (
     aggregate,
     acceptance_reasons,
-    DEFAULT_ACCEPTANCE_POLICY,
     EXACT_MATCH_ACCEPTANCE_POLICY,
     EXACT_MATCH_ACCEPTANCE_POLICY_NAME,
     EXACT_MATCH_ACCEPTANCE_POLICY_SCOPE,
