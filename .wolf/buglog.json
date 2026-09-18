@@ -848,6 +848,16 @@
       "last_seen": "2026-09-18"
     },
     {
+      "id": "ci-mypy-folded-command-20260918",
+      "error": "The backend CI type-check step invoked mypy without target files and exited with Missing target module, package, files, or command.",
+      "root_cause": "The YAML folded command was emitted as multiple shell commands by the runner, so only the option line reached mypy.",
+      "fix": "Made the complete mypy invocation a single explicit run command containing all target files.",
+      "tags": ["ci", "mypy", "github-actions", "type-check"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18"
+    },
+    {
       "id": "ci-alembic-fixture-hardcoded-port-20260918",
       "error": "The PostgreSQL integration job could not connect to the CI service because migration fixture DSNs still hardcoded localhost:5433.",
       "root_cause": "The fixture introduced _PG_PORT for environment-specific service ports but two per-test database DSNs bypassed it and retained the local Docker port.",
