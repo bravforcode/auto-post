@@ -116,9 +116,11 @@ def test_celery_tasks_allow_same_tenant_lookup():
 
     saved_tenant = cfg.settings.default_tenant_id
     saved_secret = cfg.settings.jwt_secret
+    saved_mode = cfg.settings.tenant_mode
     cfg.settings.default_tenant_id = "acme"  # bind worker to "acme"
     saved = cfg.settings.enable_tenant_scoping
     cfg.settings.enable_tenant_scoping = True
+    cfg.settings.tenant_mode = None
     cfg.settings.jwt_secret = "c" * 32
     try:
         from backend.tasks import content_engine_tasks as t
@@ -139,6 +141,7 @@ def test_celery_tasks_allow_same_tenant_lookup():
                 assert result["tenant_id"] == "acme"
     finally:
         cfg.settings.enable_tenant_scoping = saved
+        cfg.settings.tenant_mode = saved_mode
         cfg.settings.default_tenant_id = saved_tenant
         cfg.settings.jwt_secret = saved_secret
         async def cleanup():
@@ -173,9 +176,11 @@ def test_publish_article_refuses_cross_tenant():
     asyncio.run(seed())
 
     saved_sc = cfg.settings.enable_tenant_scoping
+    saved_mode = cfg.settings.tenant_mode
     saved_tid = cfg.settings.default_tenant_id
     saved_secret = cfg.settings.jwt_secret
     cfg.settings.enable_tenant_scoping = True
+    cfg.settings.tenant_mode = None
     cfg.settings.default_tenant_id = "acme"
     cfg.settings.jwt_secret = "c" * 32
     try:
@@ -184,6 +189,7 @@ def test_publish_article_refuses_cross_tenant():
             asyncio.run(t._publish_article(art_id, tenant_id="acme"))
     finally:
         cfg.settings.enable_tenant_scoping = saved_sc
+        cfg.settings.tenant_mode = saved_mode
         cfg.settings.default_tenant_id = saved_tid
         cfg.settings.jwt_secret = saved_secret
         async def cleanup():

@@ -24,6 +24,7 @@ verification (no psycopg2 dep needed).
 """
 import asyncio
 import os
+from pathlib import Path
 import subprocess
 import sys
 import uuid
@@ -32,6 +33,7 @@ import asyncpg
 import pytest
 
 ALEMBIC = [sys.executable, "-m", "alembic"]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 # PGPORT defaults to 5433 (the project's dev docker-compose port).
 # CI service containers expose 5432; set PGPORT=5432 in the workflow
 # to switch.
@@ -185,7 +187,7 @@ def pg_schema():
 def _alembic(env: dict, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [*ALEMBIC, *args],
-        capture_output=True, text=True, env=env, cwd="C:\\auto-post",
+        capture_output=True, text=True, env=env, cwd=str(REPO_ROOT),
     )
 
 
