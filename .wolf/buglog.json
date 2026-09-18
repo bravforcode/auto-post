@@ -816,6 +816,36 @@
       "related_bugs": ["release-scan-publish-rebuild-drift-20260918"],
       "occurrences": 1,
       "last_seen": "2026-09-18T18:40:00+07:00"
+    },
+    {
+      "id": "ci-setup-node-bun-cache-20260918",
+      "error": "The frontend CI job failed before install because setup-node rejected cache: bun.",
+      "root_cause": "actions/setup-node supports npm/yarn/pnpm cache modes, not Bun; Bun is installed by oven-sh/setup-bun in this workflow.",
+      "fix": "Removed the unsupported setup-node Bun cache input; Bun's frozen lockfile install remains the dependency source.",
+      "tags": ["ci", "frontend", "bun", "github-actions"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18"
+    },
+    {
+      "id": "ci-tenant-mode-test-isolation-20260918",
+      "error": "The cross-tenant Celery regression reached AIClient and failed on a missing API key in CI instead of raising tenant PermissionError.",
+      "root_cause": "CI's explicit TENANT_MODE=single correctly overrides the deprecated enable_tenant_scoping flag, but the test did not isolate the authoritative setting before testing legacy compatibility.",
+      "fix": "The test now saves and clears tenant_mode while exercising the legacy flag, then restores it in finally; the reproduction passes without OPENAI_API_KEY.",
+      "tags": ["ci", "tests", "tenant-isolation", "configuration"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18"
+    },
+    {
+      "id": "ci-alembic-fixture-hardcoded-port-20260918",
+      "error": "The PostgreSQL integration job could not connect to the CI service because migration fixture DSNs still hardcoded localhost:5433.",
+      "root_cause": "The fixture introduced _PG_PORT for environment-specific service ports but two per-test database DSNs bypassed it and retained the local Docker port.",
+      "fix": "Both sync and async test database DSNs now interpolate _PG_PORT; local no-service runs skip and CI service runs use 5432.",
+      "tags": ["ci", "postgres", "alembic", "integration", "test-fixture"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18"
     }
   ]
 }

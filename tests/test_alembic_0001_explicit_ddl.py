@@ -100,7 +100,7 @@ async def _create_test_db_and_schema(db_name: str, schema: str) -> tuple[str, st
     await _admin_exec(
         PG_ADMIN_DSN, f'CREATE DATABASE "{db_name}"'
     )
-    sync_dsn = f"postgresql://auto_post:auto_post@localhost:5433/{db_name}"
+    sync_dsn = f"postgresql://auto_post:auto_post@localhost:{_PG_PORT}/{db_name}"
     # pgvector extension: required by content_articles.embedding
     # (VECTOR(1536)) and embedding_cache.embedding. alembic doesn't
     # add CREATE EXTENSION automatically; without it the migration
@@ -113,7 +113,7 @@ async def _create_test_db_and_schema(db_name: str, schema: str) -> tuple[str, st
         f'SET search_path TO "{schema}", public',
     )
     async_dsn = (
-        f"postgresql+asyncpg://auto_post:auto_post@localhost:5433/{db_name}"
+        f"postgresql+asyncpg://auto_post:auto_post@localhost:{_PG_PORT}/{db_name}"
     )
     return sync_dsn, async_dsn
 
@@ -294,4 +294,3 @@ def test_alembic_full_chain_0001_to_0007(pg_schema):
     }
     missing = expected - present
     assert not missing, f"alembic upgrade head missing tables: {missing}"
-

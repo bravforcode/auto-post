@@ -63,9 +63,11 @@ def test_celery_tasks_refuse_cross_tenant_lookup_when_scoping_enabled():
 
     # Enable multi-tenant scoping AND tell the worker it acts for "acme".
     saved_sc = cfg.settings.enable_tenant_scoping
+    saved_mode = cfg.settings.tenant_mode
     saved_tid = cfg.settings.default_tenant_id
     saved_secret = cfg.settings.jwt_secret
     cfg.settings.enable_tenant_scoping = True
+    cfg.settings.tenant_mode = None
     cfg.settings.default_tenant_id = "acme"
     cfg.settings.jwt_secret = "c" * 32
     try:
@@ -76,6 +78,7 @@ def test_celery_tasks_refuse_cross_tenant_lookup_when_scoping_enabled():
             asyncio.run(t._generate_article(a_kw, tenant_id="acme"))
     finally:
         cfg.settings.enable_tenant_scoping = saved_sc
+        cfg.settings.tenant_mode = saved_mode
         cfg.settings.default_tenant_id = saved_tid
         cfg.settings.jwt_secret = saved_secret
         async def cleanup():
