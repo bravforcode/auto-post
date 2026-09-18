@@ -831,8 +831,18 @@
       "id": "ci-tenant-mode-test-isolation-20260918",
       "error": "The cross-tenant Celery regression reached AIClient and failed on a missing API key in CI instead of raising tenant PermissionError.",
       "root_cause": "CI's explicit TENANT_MODE=single correctly overrides the deprecated enable_tenant_scoping flag, but the test did not isolate the authoritative setting before testing legacy compatibility.",
-      "fix": "All legacy-flag tenant tests now save and clear tenant_mode while exercising compatibility behavior, then restore it in finally; the reproduction passes without OPENAI_API_KEY.",
+      "fix": "All legacy-flag tenant tests now save and clear tenant_mode while exercising compatibility behavior, then restore it in finally; the unit CI job also leaves TENANT_MODE unset so the suite can exercise that development compatibility path.",
       "tags": ["ci", "tests", "tenant-isolation", "configuration"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18"
+    },
+    {
+      "id": "ci-otel-sdk-requirements-20260918",
+      "error": "The backend CI suite failed when OpenTelemetry tests imported opentelemetry.sdk, which was available locally but absent from the install requirements.",
+      "root_cause": "The tracing module and regression tests depended on the OpenTelemetry API/SDK without declaring either package in requirements.txt.",
+      "fix": "Declared opentelemetry-api and opentelemetry-sdk with a shared major-version ceiling so CI and production installs contain the tested tracing surface.",
+      "tags": ["ci", "dependencies", "opentelemetry", "tracing"],
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-09-18"
