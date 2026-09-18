@@ -61,9 +61,43 @@ def test_generate_full_article_returns_token_fields(monkeypatch):
     monkeypatch.setattr(ces, "generate_article_outline", _fake_outline)
     monkeypatch.setattr(ces, "write_article_section", _fake_section)
 
+    async def _no_affiliate(content, *a, **kw):
+        return content
+
+    monkeypatch.setattr(ces, "inject_affiliate_links", _no_affiliate)
+
     out = asyncio.run(
         ces.generate_full_article("kw", site="site_a", language="en")
     )
     assert out["generation_tokens"] == 25
     assert out["generation_prompt_tokens"] == 16
     assert out["generation_completion_tokens"] == 9
+
+
+def test_generate_full_article_rejects_partial_section_generation(monkeypatch):
+    """A failed section must not become an approvable draft with a hidden marker."""
+    import asyncio
+
+    import backend.content_engine_service as ces
+
+    async def _fake_outline(*a, **kw):
+        return (
+            {
+                "title": "T", "slug": "t", "meta_description": "m",
+                "sections": [{"heading": "H1"}, {"heading": "H2"}],
+                "schema_type": "Article",
+                "lsi_keywords": [],
+            },
+            {},
+        )
+
+    async def _fake_section(*a, **kw):
+        if kw["heading"] == "H2":
+            raise RuntimeError("provider timeout")
+        return "section text"
+
+    monkeypatch.setattr(ces, "generate_article_outline", _fake_outline)
+    monkeypatch.setattr(ces, "write_article_section", _fake_section)
+
+    with pytest.raises(ces.PartialGenerationError):
+        asyncio.run(ces.generate_full_article("kw", site="site_a", language="en"))

@@ -3,8 +3,8 @@ Meta poster + Ads builder.
 
 - Post to a Facebook Page (Graph API) — works with a Page access token.
 - Create Meta Ads campaigns (campaign -> ad set -> ad) via the Marketing API.
-  DRY-RUN by default: prints everything it would create; pass --live with
-  real tokens + an ad account to actually launch (spends money).
+  DRY-RUN by default: prints everything it would create; pass --live --yes
+  with real tokens + an ad account to actually launch (spends money).
 
 Tokens come from the environment (never commit them):
     META_PAGE_TOKEN      — Page access token (posting)
@@ -50,6 +50,7 @@ def _post_with_retry(url: str, *, params: dict, max_retries_5xx: int = 1, timeou
     """
     import httpx
     last_exc: Exception | None = None
+    last_status = 0
     for attempt in range(max_retries_5xx + 1):
         try:
             r = httpx.post(url, params=params, timeout=timeout)
@@ -61,8 +62,15 @@ def _post_with_retry(url: str, *, params: dict, max_retries_5xx: int = 1, timeou
         if r.status_code < 500:
             return {"_exc": False, "http_status": r.status_code, "data": r.json(), "raw_text": r.text[:500]}
         # 5xx: retry once.
+        last_status = r.status_code
         last_exc = RuntimeError(f"{r.status_code} on {url}")
-    return {"_exc": False, "http_status": last_exc.args[0] if last_exc else 0, "data": None, "raw_text": ""}
+    return {
+        "_exc": False,
+        "http_status": last_status,
+        "data": None,
+        "raw_text": "",
+        "last_exc": repr(last_exc) if last_exc else "",
+    }
 
 
 def _validate_account(account: str) -> str | None:
@@ -77,6 +85,28 @@ def _validate_account(account: str) -> str | None:
     if not suffix.isdigit():
         return f"META_AD_ACCOUNT_ID must be 'act_<digits>', got {account!r}"
     return None
+
+
+def _daily_budget() -> tuple[int | None, str | None]:
+    """Read and validate the ad-set daily budget before any HTTP call.
+
+    Values are in Meta's smallest currency unit, matching the existing
+    ``daily_budget`` request field. A separate ceiling makes an accidental
+    environment/configuration change fail closed instead of spending more
+    than the operator intended.
+    """
+    raw_budget = os.environ.get("META_DAILY_BUDGET", "30000")
+    raw_cap = os.environ.get("META_DAILY_BUDGET_MAX", "30000")
+    try:
+        budget = int(raw_budget)
+        cap = int(raw_cap)
+    except (TypeError, ValueError):
+        return None, "META_DAILY_BUDGET and META_DAILY_BUDGET_MAX must be integers"
+    if budget <= 0 or cap <= 0:
+        return None, "META_DAILY_BUDGET and META_DAILY_BUDGET_MAX must be positive"
+    if budget > cap:
+        return None, f"META_DAILY_BUDGET {budget} exceeds configured cap {cap}"
+    return budget, None
 
 
 def post_to_page(body: str) -> dict:
@@ -138,7 +168,28 @@ def build_ad_campaign(dry_run: bool = True) -> dict:
     account = os.environ.get("META_AD_ACCOUNT_ID", "")
     token = os.environ.get("META_ACCESS_TOKEN", "")
 
+    daily_budget, budget_err = _daily_budget()
+    if budget_err is not None:
+        return {"ok": False, "category": "input", "reason": budget_err}
+
     account_err = _validate_account(account)
+    if dry_run:
+        return {
+            "ok": True,
+            "dry_run": True,
+            "category": "ok",
+            "http_status": 0,
+            "status": "PAUSED",
+            "daily_budget": daily_budget,
+            "account_configured": account_err is None,
+            "token_configured": bool(token),
+            "preview": {
+                "campaign": "Ai Factory - Prompt Pack Conversions (auto)",
+                "adset": "Auto AdSet - TH 22-45",
+                "ad": "Auto Ad - Prompt Pack 149",
+            },
+        }
+
     if account_err is not None:
         return {"ok": False, "reason": account_err}
     if not token:
@@ -183,7 +234,7 @@ def build_ad_campaign(dry_run: bool = True) -> dict:
             "billing_event": "IMPRESSIONS",
             "optimization_goal": "OFFSITE_CONVERSIONS",
             "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
-            "daily_budget": 30000,
+            "daily_budget": daily_budget,
             "status": "PAUSED" if dry_run else "ACTIVE",
             "targeting": '{"geo_locations":{"countries":["TH"]},"age_min":22,"age_max":45}',
             "access_token": token,
@@ -268,6 +319,11 @@ def main() -> int:
     parser.add_argument("--post", help="post this text to the FB page")
     parser.add_argument("--ads", action="store_true", help="build ad campaign")
     parser.add_argument("--live", action="store_true", help="actually launch (spends money)")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="preview a post without calling Meta; ads are dry-run by default",
+    )
     # Confirmation gate: --ads --live spends real money. Require an
     # explicit --yes (or set META_POSTER_CONFIRM_LIVE=1 in CI) so a cron
     # job that forgets to pass --yes fails closed instead of launching
@@ -279,6 +335,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    if args.live and args.dry_run:
+        print("REFUSED: --live and --dry-run are mutually exclusive.", file=sys.stderr)
+        return 2
+
     if args.live and not args.yes and not os.environ.get("META_POSTER_CONFIRM_LIVE"):
         print(
             "REFUSED: --live requires --yes or META_POSTER_CONFIRM_LIVE=1. "
@@ -287,10 +347,27 @@ def main() -> int:
         )
         return 2
 
+    if args.post and not args.live and not args.dry_run:
+        print(
+            "REFUSED: --post requires --live --yes for a real post, or --dry-run "
+            "to preview without contacting Meta.",
+            file=sys.stderr,
+        )
+        return 2
+
     rc = 0
     if args.post:
-        result = post_to_page(args.post)
-        print("POST:", result)
+        result = (
+            {
+                "ok": True,
+                "dry_run": True,
+                "chars": len(args.post),
+                "preview": args.post[:500],
+            }
+            if args.dry_run
+            else post_to_page(args.post)
+        )
+        print("POST DRY-RUN:" if args.dry_run else "POST:", result)
         # Surface operator-relevant signals in stdout. 401 -> exit 1
         # so cron fires alert; 5xx -> exit 1 (transient, retry).
         if not result["ok"]:

@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import inspect
+from collections.abc import Mapping
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -27,12 +30,163 @@ sys.path.insert(0, str(ROOT))
 CLIPS_DIR = ROOT / "clips"
 
 
+
+def _clips_dir() -> Path:
+    """Use the mounted allowlist in pilot mode, otherwise preserve clips/."""
+    from backend.app.config import get_settings
+
+    if get_settings().pilot_mode:
+        from backend.app.pilot import validate_pilot_configuration
+
+        return validate_pilot_configuration()
+    return CLIPS_DIR
+
+
 def _load_db_env() -> None:
     """DATABASE_URL must be explicit — never silently fall back to sqlite here."""
     if not os.getenv("DATABASE_URL"):
         raise SystemExit(
-            "DATABASE_URL is required (e.g. postgresql+asyncpg://auto_post:auto_post@localhost:5433/auto_post)"
+            "DATABASE_URL is required; use an explicitly reviewed disposable or service DSN"
         )
+
+
+def _resolve_pipeline_tenant(
+    tenant_id: str | None,
+    system_maintenance: bool,
+) -> str | None:
+    """Resolve an explicit caller tenant or an explicitly authorized system tenant."""
+    from backend.app.config import get_settings, is_multi_tenant_mode
+    from backend.app.tenant import require_task_tenant
+
+    if tenant_id and system_maintenance:
+        raise SystemExit("REFUSED: --tenant-id and --system-maintenance are mutually exclusive")
+    if not is_multi_tenant_mode(get_settings()):
+        if tenant_id:
+            raise SystemExit("REFUSED: --tenant-id requires TENANT_MODE=multi")
+        return None
+    if tenant_id:
+        return require_task_tenant(tenant_id)
+    if system_maintenance:
+        configured = str(get_settings().default_tenant_id or "").strip()
+        if not configured:
+            raise SystemExit("REFUSED: --system-maintenance requires DEFAULT_TENANT_ID")
+        return require_task_tenant(configured)
+    raise SystemExit(
+        "REFUSED: multi-tenant YouTube work requires --tenant-id or "
+        "--system-maintenance"
+    )
+
+
+def _tenant_clause(column, tenant_id: str | None):
+    """Keep single-tenant NULL rows and multi-tenant rows in separate namespaces."""
+    return column.is_(None) if tenant_id is None else column == tenant_id
+
+
+def _ensure_pipeline_tenant(tenant_id: str | None) -> str | None:
+    """Require direct callers to establish the same tenant boundary as the CLI."""
+    return _resolve_pipeline_tenant(tenant_id, False)
+
+
+def _safe_cli_error(value: Any) -> str:
+    """Keep operator-visible failures stable while retaining safe categories."""
+    text = str(value or "")
+    lower = text.lower()
+    if "invalid_grant" in lower:
+        return "invalid_grant"
+    if "quota" in lower or "dailylimit" in lower:
+        return "quota_exceeded"
+    from backend.content_engine_service import sanitize_persisted_error_text
+
+    return sanitize_persisted_error_text(value, default_code="publish_failed")
+
+
+_SAFE_OUTCOME_STATUSES = frozenset(
+    {
+        "published",
+        "failed",
+        "partial",
+        "ready",
+        "blocked",
+        "manual_required",
+        "task-error",
+        "raised",
+        "rate",
+        "queued",
+        "uploading",
+        "pending",
+        "success",
+    }
+)
+_SAFE_PROVIDER_CATEGORIES = frozenset({"ok", "auth", "rate", "retry", "input", "unknown"})
+_SAFE_PROVIDER_KEYS = frozenset(
+    {"ok", "category", "http_status", "external_id", "id", "publish_id", "video_id", "idempotent", "privacyStatus"}
+)
+
+
+def _safe_pipeline_id(value: Any) -> str | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    text = str(value).strip()
+    if not text or len(text) > 255 or not text.isascii():
+        return None
+    if any(char not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-" for char in text):
+        return None
+    return text
+
+
+def _safe_provider_outcome(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    safe: dict[str, Any] = {}
+    if "ok" in value:
+        safe["ok"] = bool(value["ok"])
+    category = value.get("category")
+    if isinstance(category, str) and category.lower() in _SAFE_PROVIDER_CATEGORIES:
+        safe["category"] = category.lower()
+    status = value.get("http_status")
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        safe["http_status"] = status
+    for key in ("external_id", "id", "publish_id", "video_id"):
+        safe_id = _safe_pipeline_id(value.get(key))
+        if safe_id is not None:
+            safe[key] = safe_id
+    if "idempotent" in value:
+        safe["idempotent"] = bool(value["idempotent"])
+    if value.get("privacyStatus") in {"private", "public", "unlisted"}:
+        safe["privacyStatus"] = value["privacyStatus"]
+    return {key: safe[key] for key in safe if key in _SAFE_PROVIDER_KEYS}
+
+
+def _safe_publish_outcome(value: Any) -> dict[str, Any]:
+    """Serialize both successful and failed task results to safe operator data."""
+    if not isinstance(value, dict):
+        return {"status": "task-error", "error": _safe_cli_error(value)}
+    raw_status = value.get("status")
+    status = raw_status if isinstance(raw_status, str) and raw_status in _SAFE_OUTCOME_STATUSES else "task-error"
+    safe: dict[str, Any] = {"status": status}
+    if value.get("error") is not None:
+        safe["error"] = _safe_cli_error(value.get("error"))
+    if "retryable" in value:
+        safe["retryable"] = bool(value["retryable"])
+    for provider in ("ig", "fb", "tiktok", "youtube"):
+        provider_value = _safe_provider_outcome(value.get(provider))
+        if provider_value:
+            safe[provider] = provider_value
+    return safe
+
+
+def _invoke_tenant_aware(function, *args, tenant_id: str | None):
+    """Call tenant-aware production functions while preserving old test hooks."""
+    try:
+        parameters: Mapping[str, inspect.Parameter] = inspect.signature(function).parameters
+    except (TypeError, ValueError):
+        parameters = {}
+    if "tenant_id" in parameters or any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    ):
+        return function(*args, tenant_id=tenant_id)
+    return function(*args)
 
 
 def _db_session_factory():
@@ -42,28 +196,26 @@ def _db_session_factory():
 
 
 async def auto_fetch_stock_clips(topics: list[str]) -> list[Path]:
-    """Download stock footage for given topics if no .mp4 in CLIPS_DIR.
+    """Download stock footage for ordinary development use only.
 
-    Why: lets the pipeline run end-to-end with zero local content files.
-    Operator seeds the topic list (e.g. "ai tools thai", "coding setup")
-    and the pipeline downloads one clip per topic. Pexels free tier
-    (200 req/hr, 20K/mo) is plenty for 3-5 topics/day.
+    Pilot assets must have explicit rights provenance and are never fetched
+    from a stock provider by the scheduler.
     """
-    import sys
-    from pathlib import Path as _P
-    _repo = _P(__file__).resolve().parent.parent
-    if str(_repo) not in sys.path:
-        sys.path.insert(0, str(_repo))
+    from backend.app.config import get_settings
 
-    existing = list(CLIPS_DIR.glob("*.mp4"))
+    if get_settings().pilot_mode:
+        raise SystemExit("REFUSED: --auto-fetch is unavailable in PILOT_MODE")
+    clips_dir = _clips_dir()
+    existing = list(clips_dir.glob("*.mp4"))
     if existing:
-        print(f"[fetch] {len(existing)} clip(s) already in {CLIPS_DIR}, skip")
+        print(f"[fetch] {len(existing)} clip(s) already in {clips_dir}, skip")
         return []
-
     try:
         from backend.app.ai.stock_footage import fetch_clip
     except ImportError as exc:
-        print(f"[fetch] stock_footage import failed ({exc}); skipping fetch")
+        print(
+            f"[fetch] stock_footage import failed ({_safe_cli_error(exc)}); skipping fetch"
+        )
         return []
 
     downloaded: list[Path] = []
@@ -72,9 +224,9 @@ async def auto_fetch_stock_clips(topics: list[str]) -> list[Path]:
             continue
         print(f"[fetch] searching Pexels for '{topic}'...")
         try:
-            path = fetch_clip(topic, CLIPS_DIR, min_duration_sec=10, orientation="portrait")
+            path = fetch_clip(topic, clips_dir, min_duration_sec=10, orientation="portrait")
         except Exception as exc:
-            print(f"[fetch] '{topic}' error: {exc}")
+            print(f"[fetch] '{topic}' error: {_safe_cli_error(exc)}")
             path = None
         if path:
             downloaded.append(path)
@@ -84,84 +236,142 @@ async def auto_fetch_stock_clips(topics: list[str]) -> list[Path]:
     return downloaded
 
 
-async def plan_new_clips() -> list[Path]:
-    """clips/*.mp4 that have no reels_queue row with a youtube_video_id yet."""
+async def plan_new_clips(tenant_id: str | None = None) -> list[Path]:
+    """Allowlisted clips that do not already have a persisted YouTube id."""
+    tenant_id = _ensure_pipeline_tenant(tenant_id)
     from sqlalchemy import select
 
     from backend.models.social import ReelQueueItem
 
-    clips = sorted(p for p in CLIPS_DIR.glob("*.mp4") if p.is_file())
+    clips_dir = _clips_dir()
+    clips = sorted(path for path in clips_dir.glob("*.mp4") if path.is_file() and not path.is_symlink())
     if not clips:
-        print(f"[plan] no .mp4 files in {CLIPS_DIR}")
+        print(f"[plan] no .mp4 files in {clips_dir}")
         return []
     async with _db_session_factory()() as db:
         rows = (
             await db.execute(
                 select(ReelQueueItem.clip_path).where(ReelQueueItem.youtube_video_id.is_not(None))
+                .where(_tenant_clause(ReelQueueItem.tenant_id, tenant_id))
             )
         ).scalars().all()
-        uploaded = {Path(p).name for p in rows}
-    new = [p for p in clips if p.name not in uploaded]
+        uploaded = {Path(item).name for item in rows}
+    new = [path for path in clips if path.name not in uploaded]
     print(f"[plan] {len(clips)} clip(s), {len(new)} not yet on YouTube:")
-    for p in new:
-        print(f"   - {p.name} ({p.stat().st_size:,} bytes)")
+    for path in new:
+        print(f"   - {path.name} ({path.stat().st_size:,} bytes)")
     return new
 
 
-async def enqueue(clips: list[Path], auto_approve: bool) -> list[str]:
+async def enqueue(
+    clips: list[Path],
+    auto_approve: bool,
+    tenant_id: str | None = None,
+) -> list[str]:
+    """Create idempotent rows; unattended approval is exclusive to pilot assets."""
+    tenant_id = _ensure_pipeline_tenant(tenant_id)
     from sqlalchemy import select
 
+    from backend.app.config import get_settings
     from backend.models.social import ReelQueueItem
+
+    settings = get_settings()
+    is_pilot = bool(settings.pilot_mode)
+    if auto_approve and not is_pilot:
+        raise SystemExit("REFUSED: --auto-approve is only permitted with PILOT_MODE=true")
 
     reel_ids: list[str] = []
     async with _db_session_factory()() as db:
-        for p in clips:
+        for path in clips:
+            asset = path
+            if is_pilot:
+                from backend.app.pilot import allowed_asset_path
+
+                asset = allowed_asset_path(path)
             exists = (
                 await db.execute(
                     select(ReelQueueItem).where(
-                        ReelQueueItem.clip_path.like(f"%{p.name.replace('_', '\\_')}%"),
+                        ReelQueueItem.clip_path == str(asset),
                         ReelQueueItem.youtube_video_id.is_(None),
+                        _tenant_clause(ReelQueueItem.tenant_id, tenant_id),
                     )
                 )
             ).scalars().first()
             if exists:
                 row = exists
-                print(f"[enqueue] reuse existing row {row.id} ({p.name}, status={row.status})")
+                print(f"[enqueue] reuse existing row {row.id} ({asset.name}, status={row.status})")
             else:
-                caption = p.stem.replace("-", " ").replace("_", " ")
-                row = ReelQueueItem(clip_path=str(p), caption=caption)
+                caption = asset.stem.replace("-", " ").replace("_", " ")
+                row = ReelQueueItem(
+                    clip_path=str(asset),
+                    caption=caption,
+                    tenant_id=tenant_id,
+                )
                 db.add(row)
                 await db.flush()
-                print(f"[enqueue] created {row.id} ({p.name}) status={row.status}")
-            if auto_approve and row.status in ("pending", "failed"):
-                prev = row.status
+                print(f"[enqueue] created {row.id} ({asset.name}) status={row.status}")
+
+            if is_pilot:
+                from backend.app.pilot import create_pilot_record
+
+                record = await create_pilot_record(
+                    db,
+                    reel_id=str(row.id),
+                    source_asset=asset,
+                    caption=row.caption,
+                    tenant_id=tenant_id,
+                )
+                if auto_approve and record.status in ("created", "approved"):
+                    previous = row.status
+                    row.status = "ready"
+                    row.error_message = None
+                    record.status = "approved"
+                    record.error_message = None
+                    print(f"[approve] {row.id} {previous} -> ready (pilot asset)")
+            elif auto_approve and row.status in ("pending", "failed"):
+                # Kept for defensive completeness; the guard above means this
+                # branch is never reachable outside a pilot.
                 row.status = "ready"
                 row.error_message = None
-                print(f"[approve] {row.id} {prev} -> ready (--auto-approve retry)")
             await db.commit()
-            reel_ids.append(row.id)
+            reel_ids.append(str(row.id))
     return reel_ids
 
 
-async def publish(reel_ids: list[str]) -> list[tuple[str, dict]]:
+async def publish(
+    reel_ids: list[str],
+    tenant_id: str | None = None,
+) -> list[tuple[str, dict[str, Any]]]:
     """Run the REAL production task in-process (Celery .apply(), no broker)."""
+    tenant_id = _ensure_pipeline_tenant(tenant_id)
     from backend.tasks.content_engine_tasks import publish_reel_task
 
-    results: list[tuple[str, dict]] = []
+    results: list[tuple[str, dict[str, Any]]] = []
     for rid in reel_ids:
         print(f"[publish] {rid} ...", flush=True)
         try:
-            res = publish_reel_task.apply(kwargs={"reel_id": rid})
-            out = res.result if res.successful() else {"status": "task-error", "error": str(res.result)}
+            res = publish_reel_task.apply(
+                kwargs={"reel_id": rid, "tenant_id": tenant_id}
+            )
+            raw_result: Any = res.result
+            out: dict[str, Any] = (
+                raw_result
+                if res.successful() and isinstance(raw_result, dict)
+                else {"status": "task-error", "error": _safe_cli_error(raw_result)}
+            )
         except Exception as exc:  # task raised after marking row failed
-            out = {"status": "raised", "error": str(exc)[:200]}
+            out = {"status": "raised", "error": _safe_cli_error(exc)}
         results.append((rid, out))
-        print(f"[publish] {rid} -> {out.get('status')}"
-              + (f" video=https://youtu.be/{out['youtube']['video_id']}" if out.get("youtube", {}).get("video_id") else ""))
+        youtube_result = out.get("youtube")
+        video_id = youtube_result.get("video_id") if isinstance(youtube_result, dict) else None
+        print(
+            f"[publish] {rid} -> {out.get('status')}"
+            + (f" video=https://youtu.be/{video_id}" if video_id else "")
+        )
     return results
 
 
-async def run(args) -> list[str]:
+async def run(args, tenant_id: str | None = None) -> list[str]:
     """Returns list of reel_ids to publish.
 
     - If new clips exist: enqueue them, approve, return their IDs.
@@ -169,32 +379,47 @@ async def run(args) -> list[str]:
       picks up approved reels that haven't been published yet — recovery
       from quota errors or transient failures).
     """
+    tenant_id = _ensure_pipeline_tenant(tenant_id)
     from sqlalchemy import select
+    from backend.app.config import get_settings
     from backend.models.social import ReelQueueItem
 
-    clips = await plan_new_clips()
+    is_pilot = bool(get_settings().pilot_mode)
+    clips = await _invoke_tenant_aware(plan_new_clips, tenant_id=tenant_id)
     # If --auto-fetch was passed and clips/ is empty, try downloading stock
-    # footage first. Idempotent: if clips already exist, this is a no-op.
+    # footage first. Pilot mode rejects this before any third-party fetch.
     if args.auto_fetch and not clips:
-        topics = [t.strip() for t in (args.fetch_topics or "").split(",") if t.strip()]
+        topics = [topic.strip() for topic in (args.fetch_topics or "").split(",") if topic.strip()]
         await auto_fetch_stock_clips(topics)
-        clips = await plan_new_clips()  # re-plan with newly fetched clips
+        clips = await _invoke_tenant_aware(plan_new_clips, tenant_id=tenant_id)
     ids: list[str] = []
     if args.enqueue and clips:
-        ids = await enqueue(clips, args.auto_approve)
+        ids = await _invoke_tenant_aware(
+            enqueue, clips, args.auto_approve, tenant_id=tenant_id
+        )
         from backend.app.database import engine
+
         await engine.dispose()
 
-    # Also pick up any 'ready' reels that haven't been published yet
-    # (so --publish on a re-run resumes pending work).
+    # Never let a non-pilot ready row piggyback on the pilot scheduler.
     async with _db_session_factory()() as db:
-        ready = (await db.execute(
-            select(ReelQueueItem.id).where(
-                ReelQueueItem.status == "ready",
-                ReelQueueItem.youtube_video_id.is_(None),
+        statement = select(ReelQueueItem.id).where(
+            ReelQueueItem.status == "ready",
+            ReelQueueItem.youtube_video_id.is_(None),
+            _tenant_clause(ReelQueueItem.tenant_id, tenant_id),
+        )
+        if is_pilot:
+            from backend.models.social import PilotUpload
+
+            statement = statement.join(
+                PilotUpload,
+                PilotUpload.reel_id == ReelQueueItem.id,
+            ).where(
+                PilotUpload.status == "approved",
+                _tenant_clause(PilotUpload.tenant_id, tenant_id),
             )
-        )).scalars().all()
-    ready_ids = [r for r in ready if r not in ids]
+        ready = (await db.execute(statement)).scalars().all()
+    ready_ids = [str(reel_id) for reel_id in ready if str(reel_id) not in ids]
     if ready_ids:
         print(f"[resume] {len(ready_ids)} already-ready reel(s) queued for publish")
         ids.extend(ready_ids)
@@ -204,7 +429,10 @@ async def run(args) -> list[str]:
     return ids
 
 
-def publish_sync(reel_ids: list[str]) -> list[tuple[str, dict]]:
+def publish_sync(
+    reel_ids: list[str],
+    tenant_id: str | None = None,
+) -> list[tuple[str, dict]]:
     """Run the REAL production task in-process (Celery .apply(), no broker).
     MUST run outside any asyncio loop — execute_managed_async_task calls asyncio.run().
 
@@ -216,32 +444,20 @@ def publish_sync(reel_ids: list[str]) -> list[tuple[str, dict]]:
       - DB connection drop mid-publish -> catch, mark row failed,
         continue to next reel (don't abort the loop).
     """
+    tenant_id = _ensure_pipeline_tenant(tenant_id)
     from backend.tasks.content_engine_tasks import publish_reel_task
 
     results: list[tuple[str, dict]] = []
     for rid in reel_ids:
         print(f"[publish] {rid} ...", flush=True)
         try:
-            res = publish_reel_task.apply(kwargs={"reel_id": rid})
-            if res.successful():
-                out = res.result
-            else:
-                # Pass through the underlying failure dict so the
-                # operator can grep on status="failed" / status="raised".
-                # Pre-fix: {"status": "task-error", "error": <str>} lost
-                # the inner status field (e.g. "invalid_grant" was
-                # buried in str() and inaccessible to a status-key
-                # grep).
-                underlying = res.result
-                if isinstance(underlying, dict) and "status" in underlying:
-                    out = dict(underlying)
-                else:
-                    out = {"status": "task-error", "error": str(underlying)[:200]}
+            res = publish_reel_task.apply(
+                kwargs={"reel_id": rid, "tenant_id": tenant_id}
+            )
+            out = _safe_publish_outcome(res.result)
         except Exception as exc:  # task raised after marking row failed
-            out = {"status": "raised", "error": str(exc)[:200]}
-        # Spec: tag invalid_grant / quota so the operator gets a
-        # grep-able string in the failure record. We surface the
-        # raw error too so existing log lines still work.
+            out = _safe_publish_outcome({"status": "raised", "error": exc})
+        # Keep only a stable, operator-actionable hint after serialization.
         if "invalid_grant" in (out.get("error") or "").lower():
             out["hint"] = "re-run scripts/setup_youtube_oauth.py to refresh the token"
         elif "quota" in (out.get("error") or "").lower() or out.get("status") == "rate":
@@ -256,57 +472,64 @@ def publish_sync(reel_ids: list[str]) -> list[tuple[str, dict]]:
     return results
 
 
+def _scheduler_confirmation_allowed() -> bool:
+    """Accept the non-interactive flag only inside a mounted pilot container."""
+    if os.getenv("YOUTUBE_PIPELINE_CONFIRM_LIVE") != "1":
+        return False
+    from backend.app.config import get_settings
+
+    if not get_settings().pilot_mode:
+        return False
+    try:
+        from backend.app.pilot import validate_pilot_configuration
+
+        validate_pilot_configuration()
+    except Exception:
+        return False
+    return True
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Upload clips/ to YouTube via reels_queue pipeline")
-    ap.add_argument("--enqueue", action="store_true", help="create reels_queue rows for new clips")
-    ap.add_argument("--auto-approve", action="store_true", help="pending -> ready without human approval")
-    ap.add_argument("--publish", action="store_true", help="run the real upload (needs OAuth creds)")
-    ap.add_argument(
+    parser = argparse.ArgumentParser(description="Queue allowlisted clips for YouTube private pilot upload")
+    parser.add_argument("--enqueue", action="store_true", help="create reels_queue rows for new clips")
+    parser.add_argument("--auto-approve", action="store_true", help="approve only an allowlisted pilot asset")
+    parser.add_argument("--publish", action="store_true", help="run the private YouTube upload (needs OAuth creds)")
+    parser.add_argument(
         "--auto-fetch",
         action="store_true",
-        help="download stock footage from Pexels for the --fetch-topics list (or default topics) when clips/ is empty",
+        help="development only: download stock footage when clips/ is empty",
     )
-    ap.add_argument(
+    parser.add_argument(
         "--fetch-topics",
         default="ai tools thai,coding laptop,technology abstract,workspace creative,modern office",
-        help="comma-separated topics for --auto-fetch (uses Pexels API; needs PEXELS_API_KEY)",
+        help="comma-separated topics for --auto-fetch (needs PEXELS_API_KEY)",
     )
-    # --publish uploads the reel bytes to YouTube via OAuth and
-    # creates a public video. Require explicit --yes (or the
-    # matching env var) so a misconfigured cron or shell typo can't
-    # silently ship a half-edited clip. Same shape as the meta_poster
-    # and clip_poster confirm gates (see commit 1c27972).
-    ap.add_argument(
-        "--auto-fetch",
+    parser.add_argument("--yes", action="store_true", help="confirm a manual --publish action")
+    parser.add_argument("--tenant-id", default=None, help="explicit caller tenant in TENANT_MODE=multi")
+    parser.add_argument(
+        "--system-maintenance",
         action="store_true",
-        help="download stock footage from Pexels for the --fetch-topics list (or default topics) when clips/ is empty",
+        help="use configured DEFAULT_TENANT_ID for explicit maintenance only",
     )
-    ap.add_argument(
-        "--fetch-topics",
-        default="ai tools thai,coding laptop,technology abstract,workspace creative,modern office",
-        help="comma-separated topics for --auto-fetch (uses Pexels API; needs PEXELS_API_KEY)",
-    )
-    ap.add_argument(
-        "--yes",
-        action="store_true",
-        help="confirm --publish actions (required for any non-dry-run)",
-    )
-    args = ap.parse_args()
+    args = parser.parse_args()
 
     _load_db_env()
-
-    if args.publish and not args.yes and not os.environ.get("YOUTUBE_PIPELINE_CONFIRM_LIVE"):
+    scheduler_confirmed = _scheduler_confirmation_allowed()
+    if args.publish and not args.yes and not scheduler_confirmed:
         print(
-            "REFUSED: --publish requires --yes or YOUTUBE_PIPELINE_CONFIRM_LIVE=1. "
-            "Re-run with --yes to confirm (this call uploads to YouTube).",
+            "REFUSED: --publish requires --yes, or YOUTUBE_PIPELINE_CONFIRM_LIVE=1 "
+            "inside a mounted PILOT_MODE container.",
             file=sys.stderr,
         )
         raise SystemExit(2)
 
-    reel_ids = asyncio.run(run(args))
+    tenant_id = _resolve_pipeline_tenant(args.tenant_id, args.system_maintenance)
+    reel_ids = asyncio.run(_invoke_tenant_aware(run, args, tenant_id=tenant_id))
     if not reel_ids or not args.publish:
         return
-    outcomes = publish_sync(reel_ids)
+    outcomes = _invoke_tenant_aware(
+        publish_sync, reel_ids, tenant_id=tenant_id
+    )
     failed = [rid for rid, o in outcomes if o.get("status") != "published"]
     if failed:
         # Spec: 'exit non-zero on first occurrence so cron fires alert'.

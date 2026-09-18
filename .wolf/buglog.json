@@ -1,0 +1,821 @@
+{
+  "version": 1,
+  "bugs": [
+    {
+      "id": "shopifyql-skill-invalid-yaml-flow-map-20260913",
+      "error": "Codex skipped shopify-shopifyql/SKILL.md because its front matter was invalid YAML: found unexpected ':' at line 6 column 20, while scanning a plain scalar at line 6 column 9.",
+      "root_cause": "The inline hooks flow mapping omitted required whitespace after the PostToolUse: and nested hooks: separators before '['; the parser treated the colon as part of a plain scalar.",
+      "fix": "Added YAML separator whitespace and single-quoted the shell command value in the hooks mapping, preserving the existing hook behavior.",
+      "tags": [
+        "codex",
+        "skills",
+        "shopify",
+        "shopifyql",
+        "yaml",
+        "frontmatter"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T18:19:45+07:00"
+    },
+    {
+      "id": "social-video-reader-pythonpath-background-20260913",
+      "error": "The initial local forced-transcription run failed with ModuleNotFoundError: No module named 'faster_whisper' despite the ctx_shell env argument specifying PYTHONPATH.",
+      "root_cause": "faster-whisper was installed with pip --target, and the ctx_shell background invocation did not make its env argument available to the Python process.",
+      "fix": "Prefixed the command with env PYTHONPATH=/tmp/social-video-reader-deps; the rerun completed and produced the timestamped transcript.",
+      "tags": [
+        "environment",
+        "transcription",
+        "lean-ctx",
+        "tiktok"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T18:49:47+07:00"
+    },
+    {
+      "id": "social-video-reader-subtitle-claim-detectors-20260913",
+      "error": "Initial connector unit tests did not recognize capitalized TikTok subtitle fields and did not flag a spoken Thai-baht price pattern.",
+      "root_cause": "The subtitle detector matched only lowercase field names, while the claim regex covered only English price lead-in words followed by a number.",
+      "fix": "Normalized subtitle track keys case-insensitively, preserved language metadata without emitting track URLs, and added currency/baht-aware unverified-price detection. All connector tests now pass.",
+      "tags": [
+        "social-video-reader",
+        "tiktok",
+        "subtitles",
+        "claim-checking",
+        "tests"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T19:16:21+07:00"
+    },
+    {
+      "id": "rate-limit-dev-redis-test-isolation-20260913",
+      "error": "The backend regression suite produced redis.exceptions.ConnectionError against localhost:6379 in otherwise isolated development tests.",
+      "root_cause": "A default Settings Redis URL was treated as an opt-in limiter backend and mutable process configuration leaked between test modules.",
+      "fix": "Selected Redis only from explicit environment configuration outside production, made development/test default to memory storage, and reset the refreshable Settings facade before and after every test.",
+      "tags": [
+        "rate-limit",
+        "redis",
+        "pytest",
+        "settings",
+        "test-isolation"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:14:20+07:00"
+    },
+    {
+      "id": "pyjwt-open-mode-and-claims-20260913",
+      "error": "Replacing python-jose exposed PyJWT InvalidKeyError for an empty open-mode signing secret and an AttributeError for jose's get_unverified_claims helper.",
+      "root_cause": "PyJWT correctly rejects empty HMAC secrets and does not expose python-jose's claims helper API.",
+      "fix": "Used a fixed development-only sentinel solely for open-mode signing while keeping production secret validation strict, and decoded test claims with signature verification disabled.",
+      "tags": [
+        "jwt",
+        "pyjwt",
+        "authentication",
+        "tests",
+        "open-mode"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:14:20+07:00"
+    },
+    {
+      "id": "ci-yaml-colon-and-patch-continuation-20260913",
+      "error": "CI YAML parsing failed with mapping values are not allowed in a step named Sanity: dependency metadata; a prior multiline patch also left a literal plus-prefixed command line.",
+      "root_cause": "The YAML plain scalar contained an unquoted colon and a shell-line continuation was represented unsafely in a patch payload.",
+      "fix": "Quoted the CI step name and rewrote the affected command as a single line; the workflow and production Compose YAML now parse cleanly.",
+      "tags": [
+        "ci",
+        "yaml",
+        "github-actions",
+        "patching"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:14:20+07:00"
+    },
+    {
+      "id": "requirements-gtts-click-audit-20260913",
+      "error": "The dependency audit remediation created an incompatible resolver constraint because gTTS required click<8.2 while the security fix required click>=8.3.3.",
+      "root_cause": "gTTS was an optional text-to-speech feature but was listed in the default production requirements alongside an audited Click requirement.",
+      "fix": "Moved gTTS out of the default production requirements and retained its lazy optional import; migrated JWT dependencies to PyJWT and raised Pillow and Click so pip check and pip-audit are clean.",
+      "tags": [
+        "dependencies",
+        "pip-audit",
+        "gtts",
+        "click",
+        "security"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:14:20+07:00"
+    },
+    {
+      "id": "slowapi-included-router-global-cap-20260913",
+      "error": "A shared SlowAPI application limit never returned 429 for routes mounted through FastAPI included routers.",
+      "root_cause": "The installed FastAPI version represents included routers through effective route contexts, while SlowAPI's stock middleware only searches top-level route endpoints and therefore treats those routes as exempt.",
+      "fix": "Added a compatibility SlowAPI middleware that resolves effective route contexts before checking limits; the API-wide 200/minute bucket now applies across mounted endpoint paths and is covered by the regression test.",
+      "tags": [
+        "rate-limit",
+        "slowapi",
+        "fastapi",
+        "middleware",
+        "compatibility"
+      ],
+      "related_bugs": [
+        "rate-limit-dev-redis-test-isolation-20260913"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:30:04+07:00"
+    },
+    {
+      "id": "metrics-implicit-redis-development-timeout-20260913",
+      "error": "Development HTTP tests still spent a Redis socket timeout per metrics increment after auth and limiter isolation were fixed.",
+      "root_cause": "The metrics mirror treated Settings' compatibility localhost Redis defaults as a configured multi-worker backend.",
+      "fix": "Metrics now use Redis only from explicit REDIS_URL or CELERY_BROKER_URL environment configuration; production remains explicit and development/test metrics stay in memory.",
+      "tags": [
+        "metrics",
+        "redis",
+        "test-isolation",
+        "performance"
+      ],
+      "related_bugs": [
+        "rate-limit-dev-redis-test-isolation-20260913"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:30:04+07:00"
+    },
+    {
+      "id": "main-stale-settings-import-test-order-20260913",
+      "error": "A combined regression run reported open-mode health and token issuance as strict JWT mode after prior tests changed configuration.",
+      "root_cause": "backend.main still read a module-level settings import after legacy tests assigned backend.main.settings directly, bypassing the refreshable configuration facade.",
+      "fix": "Resolved settings at request time through get_settings() for health, token issuance, and revocation paths; the combined auth/API/Redis regression group and full suite now pass in normal order.",
+      "tags": [
+        "settings",
+        "authentication",
+        "test-isolation",
+        "fastapi"
+      ],
+      "related_bugs": [
+        "rate-limit-dev-redis-test-isolation-20260913"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:35:00+07:00"
+    },
+    {
+      "id": "pilot-backlog-cross-day-cap-20260913",
+      "error": "An approved pilot record created on a previous date could publish alongside a new day's reservations, exceeding the four-per-day upload cap.",
+      "root_cause": "Publish-time capacity counted only already-published records for the current UTC day and did not move a stale record's reservation to its actual publish day.",
+      "fix": "Publish now holds the current-day advisory lock, reserves the actual publish day for a late-approved record, and refuses the upload when that day's non-deleted reservations already meet the cap.",
+      "tags": [
+        "youtube",
+        "pilot",
+        "quota",
+        "scheduling",
+        "data-integrity"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-13T20:44:58+07:00"
+    },
+    {
+      "id": "local-pilot-sqlite-restore-handle-windows-20260914",
+      "error": "The local SQLite restore drill failed on Windows with PermissionError WinError 32 when it tried to delete the temporary restored database.",
+      "root_cause": "sqlite3 connection context managers commit transactions but do not close Windows file handles, so the destination or verification connection still held the temporary database open.",
+      "fix": "Explicitly close every SQLite source, destination, and verification connection in local_pilot.py before unlinking the disposable restore file.",
+      "tags": [
+        "sqlite",
+        "windows",
+        "local-pilot",
+        "backup",
+        "restore",
+        "file-handle"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T00:49:00+07:00"
+    },
+    {
+      "id": "agent-browser-chrome-missing-nspr-nss-20260914",
+      "error": "Chrome exited early because libnspr4.so was not found; after resolving that dependency, its libnss3.so, libnssutil3.so, and libsmime3.so dependencies were also absent.",
+      "root_cause": "The WSL Ubuntu environment did not have the Chromium NSPR/NSS runtime packages installed, and this non-root session cannot use passwordless sudo to install system packages.",
+      "fix": "Downloaded and extracted Ubuntu libnspr4 and libnss3 into ignored project-local runtime state, then launched Chrome with the explicit LD_LIBRARY_PATH; ldd now reports no unresolved shared libraries.",
+      "tags": [
+        "agent-browser",
+        "chrome",
+        "ubuntu",
+        "wsl",
+        "nspr",
+        "nss",
+        "dependencies"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T01:32:00+07:00"
+    },
+    {
+      "id": "ubuntu-bun-installer-missing-unzip-20260914",
+      "error": "The official Bun installer exited with 'unzip is required to install bun'.",
+      "root_cause": "This WSL Ubuntu user environment lacks the unzip package and this session cannot use passwordless sudo for a system package install.",
+      "fix": "Downloaded and extracted Ubuntu's unzip package into ignored project-local runtime state, supplied that executable on PATH only for the Bun installer, and installed Bun at ~/.bun/bin/bun.",
+      "tags": [
+        "bun",
+        "ubuntu",
+        "wsl",
+        "dependencies",
+        "unzip"
+      ],
+      "related_bugs": [
+        "agent-browser-chrome-missing-nspr-nss-20260914"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T01:46:00+07:00"
+    },
+    {
+      "id": "local-pilot-empty-template-masks-dotenv-oauth-20260914",
+      "error": "local_pilot init reported OAuth configured, while a later publish refused because the generated pilot.env contained empty YouTube credential assignments.",
+      "root_cause": "_read_operator_env copied blank template values into the child environment, causing them to take precedence over valid values loaded from .env.",
+      "fix": "Ignore blank operator-file values so placeholders never mask dotenv or inherited credentials; added regression coverage for the generated template.",
+      "tags": [
+        "local-pilot",
+        "oauth",
+        "settings",
+        "dotenv",
+        "safety"
+      ],
+      "related_bugs": [
+        "main-stale-settings-import-test-order-20260913"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T02:23:00+07:00"
+    },
+    {
+      "id": "pytest-wsl-project-root-timeout-dependency-20260914",
+      "error": "The Ubuntu pytest entry point could not import backend from the test fixture, and pytest warned that its configured timeout option was unknown.",
+      "root_cause": "The console-script runner did not make the repository root explicit on sys.path in this WSL environment, and pytest-timeout was configured but omitted from requirements.txt.",
+      "fix": "Declared pythonpath = . in pytest.ini and pytest-timeout in requirements.txt; native WSL local-pilot tests now pass without shell-only PYTHONPATH workarounds.",
+      "tags": [
+        "pytest",
+        "wsl",
+        "pythonpath",
+        "dependencies"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T02:23:00+07:00"
+    },
+    {
+      "id": "youtube-oauth-helper-wsl-browser-handoff-20260914",
+      "error": "The direct WSL OAuth helper could not import backend for its Settings fallback and xdg-open had no available browser to open Google consent.",
+      "root_cause": "A directly run script has scripts/ but not the project root on sys.path, and the minimal WSL image has no Linux desktop browser integration.",
+      "fix": "Added the repository root to the helper import path and launch Windows' default browser through powershell.exe when WSL is detected; regression coverage avoids mutating global subprocess state.",
+      "tags": [
+        "youtube",
+        "oauth",
+        "wsl",
+        "browser",
+        "windows"
+      ],
+      "related_bugs": [
+        "pytest-wsl-project-root-timeout-dependency-20260914"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T02:23:00+07:00"
+    },
+    {
+      "id": "youtube-refresh-token-invalid-grant-20260914",
+      "error": "The real YouTube token exchange returned 400 invalid_grant: Token has been expired or revoked.",
+      "root_cause": "The stored refresh token is no longer authorized by Google; no upload session or video creation occurred.",
+      "fix": "Started a one-time local Google consent flow that writes a replacement token only to the Git-ignored pilot.env; publish remains stopped until the channel owner completes consent.",
+      "tags": [
+        "youtube",
+        "oauth",
+        "invalid-grant",
+        "pilot",
+        "operations"
+      ],
+      "related_bugs": [
+        "local-pilot-empty-template-masks-dotenv-oauth-20260914"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T02:23:00+07:00"
+    },
+    {
+      "id": "postgres-startup-table-order-20260914",
+      "error": "API startup against local PostgreSQL failed with asyncpg.exceptions.UndefinedTableError: relation \"content_articles\" does not exist while creating content_keywords.",
+      "root_cause": "backend/main.py created tables one at a time with ContentKeyword before its content_articles foreign-key parent.",
+      "fix": "Moved ContentArticle.__table__ before ContentKeyword.__table__ in _STARTUP_TABLES; the next startup reached the separate missing pgvector server type.",
+      "tags": [
+        "postgres",
+        "startup",
+        "sqlalchemy",
+        "foreign-key",
+        "table-order"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T02:42:48+07:00"
+    },
+    {
+      "id": "alembic-pgvector-extension-order-20260914",
+      "error": "Fresh PostgreSQL `alembic upgrade head` failed with asyncpg.exceptions.UndefinedObjectError: type \"vector\" does not exist while 0001_content_engine_core created content_articles.embedding VECTOR(1536).",
+      "root_cause": "0001 emitted table DDL before 0005 created the pgvector extension.",
+      "fix": "0001 now creates the vector extension first on PostgreSQL; fresh upgrade, downgrade to base, re-upgrade, and the actual local database all reached 0009_youtube_private_pilot.",
+      "tags": [
+        "alembic",
+        "postgres",
+        "pgvector",
+        "migration",
+        "fresh-install"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T04:41:36+07:00"
+    },
+    {
+      "id": "windows-task-scheduler-logontype-20260914",
+      "error": "Installer WhatIf failed because New-ScheduledTaskPrincipal rejected LogonType InteractiveToken.",
+      "root_cause": "Windows PowerShell exposes the enum value as Interactive, not InteractiveToken.",
+      "fix": "Changed the current-user principal to LogonType Interactive; current-user and SYSTEM WhatIf registration-model tests now pass.",
+      "tags": [
+        "windows",
+        "task-scheduler",
+        "powershell",
+        "production"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T04:41:36+07:00"
+    },
+    {
+      "id": "docker-inference-runtime-endpoint-20260914",
+      "error": "Docker Desktop 4.44.3 backend failed during Inference manager startup: remove dockerInference: The file cannot be accessed by the system; Docker CLI could not connect to the engine.",
+      "root_cause": "The transient Docker runtime endpoint was an inaccessible NTFS reparse point after a failed startup.",
+      "fix": "Stopped Docker processes, shut down WSL, renamed only the exact Docker run directory for recovery, disabled AI/Inference settings, relaunched Desktop, and verified Docker client/server 28.3.2 plus healthy Compose services.",
+      "tags": [
+        "docker",
+        "windows",
+        "wsl",
+        "inference",
+        "runtime"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T04:41:36+07:00"
+    },
+    {
+      "id": "docker-inference-runtime-endpoint-recurred-20260914",
+      "error": "A fresh Docker Desktop launch reproduced the backend failure: remove dockerInference: The file cannot be accessed by the system; Docker CLI remained unable to connect to the engine.",
+      "root_cause": "The earlier reversible runtime-directory repair was not persistent; Docker Desktop recreated the inaccessible inference endpoint during a later launch.",
+      "fix": "No destructive reset performed. AutoStart was enabled and a current-user logon task was registered; persistent Docker readiness remains blocked pending an elevated service change and/or Docker Desktop repair/update.",
+      "tags": [
+        "docker",
+        "windows",
+        "wsl",
+        "inference",
+        "runtime",
+        "recurrence"
+      ],
+      "related_bugs": [
+        "docker-inference-runtime-endpoint-20260914"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T05:34:22+07:00"
+    },
+    {
+      "id": "production-jwt-length-test-fixture-20260914",
+      "error": "Full backend suite expected the missing-REDIS production guard but received the new JWT minimum-length guard first.",
+      "root_cause": "The existing test fixture used a short JWT value that is invalid under the production >=32-byte requirement.",
+      "fix": "Updated only the test fixture to a non-secret 32-byte-plus value; the test continues to assert the missing REDIS_URL failure.",
+      "tags": [
+        "pytest",
+        "jwt",
+        "redis",
+        "production",
+        "regression"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T04:41:36+07:00"
+    },
+    {
+      "id": "local-bootstrap-script-root-20260914",
+      "error": "Running bootstrap_local_stack.ps1 with powershell.exe -File failed before startup: Split-Path could not bind an empty path from the default $PSScriptRoot parameter expression.",
+      "root_cause": "Windows PowerShell did not provide $PSScriptRoot while evaluating the param-block default value.",
+      "fix": "Changed Repo to an empty default and resolved it after the param block from the script file path, normalizing the absolute repository path.",
+      "tags": [
+        "windows",
+        "powershell",
+        "bootstrap",
+        "path"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T18:04:53+07:00"
+    },
+    {
+      "id": "local-bootstrap-docker-probe-stderr-20260914",
+      "error": "The Docker-unavailable fallback probe was terminated by PowerShell before native fallback selection because docker version wrote a connection error to stderr under ErrorActionPreference Stop.",
+      "root_cause": "The probe treated expected native-command stderr as a terminating PowerShell error.",
+      "fix": "Wrapped the Docker probe in a try/catch, merged output for inspection, and selected the native fallback on any nonzero result without printing the engine error.",
+      "tags": [
+        "windows",
+        "powershell",
+        "docker",
+        "fallback",
+        "bootstrap"
+      ],
+      "related_bugs": [
+        "docker-inference-runtime-endpoint-recurred-20260914"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T18:04:53+07:00"
+    },
+    {
+      "id": "local-bootstrap-role-process-tree-20260914",
+      "error": "Repeated Task Scheduler bootstrap runs left duplicate beat/monitor and child Python processes after the launcher task was stopped.",
+      "root_cause": "The venv Python shim and its real Python child outlived the PowerShell launcher; stopping only direct children did not clean the full exact role tree.",
+      "fix": "Added exact-role root matching, recursive descendant cleanup, and IgnoreNew multiple-instance settings; a cleanup run left one process per role and the next full bootstrap passed.",
+      "tags": [
+        "windows",
+        "task-scheduler",
+        "powershell",
+        "processes",
+        "idempotency"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T18:04:53+07:00"
+    },
+    {
+      "id": "health-monitor-project-import-path-20260914",
+      "error": "Direct health_monitor.py execution failed with ModuleNotFoundError: No module named 'backend'.",
+      "root_cause": "Python placed scripts/ on sys.path for a direct script invocation but not the repository root.",
+      "fix": "Inserted the repository root derived from __file__ before importing backend; direct --once health monitoring now exits 0.",
+      "tags": [
+        "python",
+        "health-monitor",
+        "imports",
+        "windows"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T18:04:53+07:00"
+    },
+    {
+      "id": "fresh-postgres-funnel-schema-gap-20260914",
+      "error": "Fresh PostgreSQL health check at migration head failed because funnel_events and processed_stripe_events were absent after 0010.",
+      "root_cause": "The durable video-analysis migration chain did not include the legacy funnel and Stripe idempotency tables required by the health contract.",
+      "fix": "Added migration 0011_funnel_and_stripe_events and advanced health/deployment/restore expectations; fresh and current databases now reach 0011 head and health is green.",
+      "tags": [
+        "alembic",
+        "postgres",
+        "migration",
+        "health-check",
+        "fresh-install"
+      ],
+      "related_bugs": [
+        "alembic-pgvector-extension-order-20260914"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T18:04:53+07:00"
+    },
+    {
+      "id": "local-redis-task-detached-child-20260914",
+      "error": "AutoPostLocalRedis returned task result 1 while Redis still answered PONG; the task log showed a second server aborting with bind address already in use.",
+      "root_cause": "The package-spawned Redis process detached from the task action, and cleanup matched an unquoted --dir token while the actual command line quoted the directory, leaving the existing listener in place.",
+      "fix": "Matched the exact runtime directory independent of argument quoting, selected the real Redis executable, and added run_local_redis.ps1 to supervise the package-spawned listener; the task and listener now remain active together.",
+      "tags": [
+        "redis",
+        "windows",
+        "task-scheduler",
+        "processes",
+        "bootstrap",
+        "idempotency"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T18:25:00+07:00"
+    },
+    {
+      "id": "video-analysis-asr-ocr-reliability-upgrade-20260914",
+      "error": "Media-analysis reliability work required persistent workers, bounded retries, provenance, and model-selection safeguards without overstating optional runtime availability.",
+      "root_cause": "The prior path could treat configured scripts as usable runtimes, lacked complete frame/audio provenance and corpus coverage checks, and allowed an idempotency key to be reused with a different worker payload.",
+      "fix": "Added heartbeat-aware persistent ASR/OCR/privacy workers, whisper.cpp fallback, PaddleOCR language routing, adaptive/temporal OCR, privacy-gated VLM crops/keyframes, SHA-256 evidence ledger, explicit claim classifications, complete-corpus benchmark selection, bounded queue retries, and fingerprint-checked idempotency. Missing optional packages still fail closed as unavailable.",
+      "tags": [
+        "video-analysis",
+        "asr",
+        "ocr",
+        "paddleocr",
+        "privacy",
+        "evidence",
+        "benchmark",
+        "idempotency"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-14T19:20:00+07:00"
+    },
+    {
+      "id": "agy-evidence-dir-wrong-scope-20260915",
+      "error": "read_media_file returned 'agyEvidenceDir is not defined' when analyzing a local video after the agy CLI evidence route was added.",
+      "root_cause": "The new agyEvidenceDir destructuring entry was inserted into extractFrames instead of analyzeVisualsPreparedMedia, while the frame-analysis body referenced it in the latter scope.",
+      "fix": "Removed the misplaced entries from extractFrames and declared agyEvidenceDir in analyzeVisualsPreparedMedia; local video MCP analysis now completes with frames_extracted and evidence hashes.",
+      "tags": [
+        "social-video-reader",
+        "agy-cli",
+        "visual-analysis",
+        "scope",
+        "regression"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-15T20:54:00+07:00"
+    },
+    {
+      "id": "social-video-reader-staging-browser-helper-timeout-20260915",
+      "error": "The isolated staging public-media path could report `spawnSync python ETIMEDOUT` while its Playwright browser preflight or page/media helper was running.",
+      "root_cause": "Browser capability and retrieval used synchronous Python subprocesses, blocked the Node event loop for the whole timeout, and did not apply the staging public-only child environment to those helper calls.",
+      "fix": "Added an async bounded child runner with output limits, close-waiting, and exact Windows child-tree termination; browser retrieval now uses explicit SOCIAL_VIDEO_PYTHON_COMMAND plus publicOnlyEnvironment, and capability probes no longer launch Playwright synchronously. A direct staging TikTok run completed without timeout, downloaded public media, and deleted temporary media.",
+      "tags": [
+        "social-video-reader",
+        "staging",
+        "browser",
+        "playwright",
+        "subprocess",
+        "timeout",
+        "public-only"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-15T20:57:21+07:00"
+    },
+    {
+      "id": "social-video-reader-staging-privacy-cold-start-timeout-20260915",
+      "error": "The first staging PII scan can spend about 110 seconds initializing Presidio/spaCy on this Windows host, while the privacy client timeout was fixed and not configurable.",
+      "root_cause": "The staging privacy client regressed the configurable cold-start bound used by the preserved plugin path and did not close worker stdin before termination.",
+      "fix": "Restored SOCIAL_VIDEO_PRIVACY_TIMEOUT_MS support with a 60-second bounded default, preserved public-only worker filtering, closes stdin before killing the exact worker, and added a regression test for the extended 180-second opt-in.",
+      "tags": [
+        "social-video-reader",
+        "staging",
+        "privacy",
+        "presidio",
+        "spacy",
+        "timeout",
+        "lifecycle"
+      ],
+      "related_bugs": [
+        "social-video-reader-staging-browser-helper-timeout-20260915"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-15T20:57:21+07:00"
+    },
+    {
+      "id": "social-video-reader-staging-ocr-numpy-cold-start-20260916",
+      "error": "A staging MCP run reported OCR unavailable/failed even though the same PaddleOCR runtime recognized the fixture in a direct worker test.",
+      "root_cause": "The active app-server reused an older staging child started before the PaddleOCR v3 numpy-polygon parser fix and before the longer OCR cold-start bound was configured. PaddleOCR v3 emits numpy arrays in dt_polys, and this Windows host can need more than the previous 90-second OCR timeout during first model load.",
+      "fix": "The staging OCR parser now converts array-like polygons with tolist(), the direct MCP entries use explicit Python/ASR/yt-dlp/FFmpeg paths with cache disabled, and OCR uses a bounded 300-second timeout with a 120-second heartbeat. A forced-fresh MCP run and the primary social-video-reader-staging route both observed ASR plus PaddleOCR text.",
+      "tags": [
+        "social-video-reader",
+        "staging",
+        "ocr",
+        "paddleocr",
+        "numpy",
+        "cold-start",
+        "mcp",
+        "lifecycle"
+      ],
+      "related_bugs": [
+        "social-video-reader-staging-browser-helper-timeout-20260915",
+        "social-video-reader-staging-privacy-cold-start-timeout-20260915"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-16T01:09:50+07:00"
+    },
+    {
+      "id": "social-video-reader-tiktok-login-placeholder-20260916",
+      "error": "Public TikTok retrieval exposed a login/static playback placeholder that was a valid MP4 but only about 2 seconds long and had no audio, while post metadata reported 27 seconds.",
+      "root_cause": "The previous media guard validated MIME/magic bytes but did not identify TikTok's ttwstatic login placeholder or compare downloaded duration with the public duration.",
+      "fix": "Reject known TikTok login/static media URLs, reject materially shorter downloaded media, record media and frame duration coverage, and stop all content-field analysis when coverage is incomplete.",
+      "tags": [
+        "social-video-reader",
+        "tiktok",
+        "browser",
+        "media-integrity",
+        "evidence"
+      ],
+      "related_bugs": [
+        "social-video-reader-staging-browser-helper-timeout-20260915"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-16T02:20:00+07:00"
+    },
+    {
+      "id": "social-video-reader-field-evidence-gating-20260916",
+      "error": "Metadata-only or OCR-limited results could previously populate hook, audience, emotion, CTA, or editing fields without per-field evidence references.",
+      "root_cause": "Extractive defaults treated title/caption/description as content evidence and model output was merged without validating field-specific evidence IDs.",
+      "fix": "Added field_evidence for transcript, hook, audience, emotional_tone, call_to_action, and editing_techniques; empty or invalidly supported fields now remain null/empty and model responses are evidence-reference gated.",
+      "tags": [
+        "social-video-reader",
+        "analysis",
+        "evidence",
+        "anti-hallucination",
+        "claims"
+      ],
+      "related_bugs": [
+        "video-analysis-asr-ocr-reliability-upgrade-20260914"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-09-16T02:20:00+07:00"
+    },
+    {
+      "id": "bug-038",
+      "timestamp": "2026-09-17T09:00:00.000Z",
+      "error_message": "ENV must be one of: development, staging, production (raised for every test, ~23 errors)",
+      "file": "tests/conftest.py",
+      "root_cause": "os.environ.setdefault('ENV', 'development') is a no-op when ENV is already present but set to an empty string (as in this shell); backend/app/config.py's normalize_environment() then rejects the empty string on Settings() construction, which an uncommitted autouse fixture (reset_global_settings_between_tests) forces on every test's setup.",
+      "fix": "Changed to `if not os.environ.get('ENV'): os.environ['ENV'] = 'development'` so an empty-string ENV is treated the same as an unset one. Left normalize_environment() itself untouched (intentionally strict for staging/production).",
+      "tags": [
+        "pytest",
+        "env-config",
+        "python",
+        "main-checkout"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-17T09:00:00.000Z"
+    },
+    {
+      "id": "mypy-release-boundary-narrowing-20260918",
+      "error": "The CI mypy gate rejected a repeated tenant_id None check and an untyped empty inspect-parameters fallback.",
+      "root_cause": "Mypy did not retain narrowing across the repeated multi-tenant predicate, and an empty dict widened MappingProxyType[str, Parameter] to an incompatible inferred type.",
+      "fix": "Combined tenant validation under one narrowed branch and annotated the inspect parameter mapping before assigning the empty fallback; the exact CI file list now reports no issues.",
+      "tags": ["mypy", "typing", "release", "tenant", "youtube"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T08:00:00+07:00"
+    },
+    {
+      "id": "publish-dispatch-claim-crash-window-20260918",
+      "error": "A process crash after committing a dispatching publish claim but before Celery enqueue left the idempotency row permanently non-dispatchable.",
+      "root_cause": "Staleness was evaluated only for running attempts, and the reconciliation query selected running rows only; dispatching rows had no bounded lease.",
+      "fix": "Added a five-minute dispatch lease, reclaim logic, and reconciliation for expired dispatching rows with a distinct dispatch-lease error code; provider side effects remain protected because dispatching precedes worker start.",
+      "tags": ["publishing", "celery", "outbox", "idempotency", "recovery"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T08:10:00+07:00"
+    },
+    {
+      "id": "staging-open-cors-redis-fallback-20260918",
+      "error": "ENV=staging accepted wildcard/non-HTTPS CORS and could fall back to per-process memory rate limiting when Redis was absent.",
+      "root_cause": "The strict startup branches guarded Redis and CORS only for production, while rate-limit/auth fallback checks used production-only predicates.",
+      "fix": "Applied exact HTTPS origin parsing and explicit REDIS_URL requirements to staging and production; staging/production memory limiter and revocation fallbacks now fail closed at their boundaries.",
+      "tags": ["staging", "cors", "redis", "rate-limit", "jwt", "security"],
+      "related_bugs": ["rate-limit-dev-redis-test-isolation-20260913"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T08:20:00+07:00"
+    },
+    {
+      "id": "backup-monitor-unverified-archive-20260918",
+      "error": "The backup health monitor accepted a fresh non-empty dump without checking its checksum sidecar, and retention left orphan sidecars.",
+      "root_cause": "Backup creation wrote checksums but monitoring inspected only archive size/age; retention deleted only the dump file.",
+      "fix": "Health monitoring now requires a valid matching SHA-256 sidecar and compares it with constant-time digest checking; retention removes the sidecar with its archive.",
+      "tags": ["backup", "checksum", "health-monitor", "retention", "restore"],
+      "related_bugs": ["local-pilot-sqlite-restore-handle-windows-20260914"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T08:30:00+07:00"
+    },
+    {
+      "id": "partial-ai-article-draft-20260918",
+      "error": "A failed section was converted into an HTML comment while the remaining AI sections continued into a draft that could reach approval.",
+      "root_cause": "asyncio.gather(return_exceptions=True) treated section exceptions as content placeholders instead of a generation failure.",
+      "fix": "Added PartialGenerationError and reject the complete article whenever any section task fails; the caller marks the keyword failed and no ContentArticle draft is created.",
+      "tags": ["ai", "content-generation", "partial-result", "approval", "data-integrity"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T08:40:00+07:00"
+    },
+    {
+      "id": "video-worker-dns-ssrf-preflight-20260918",
+      "error": "Public URL validation rejected literal private targets but forwarded hostname URLs without checking their current DNS answers.",
+      "root_cause": "The control plane checked URL syntax and literal IP flags only; hostname resolution and the external worker's connect-time redirect policy were undocumented and absent at the forwarding seam.",
+      "fix": "Added a shared public-source validator, a bounded DNS preflight before worker forwarding, private/non-global address regression tests, and an explicit worker-side connect/redirect/egress release contract.",
+      "tags": ["ssrf", "dns", "worker", "video-analysis", "egress", "security"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T08:55:00+07:00"
+    },
+    {
+      "id": "caddy-rate-limit-client-aggregation-20260918",
+      "error": "The API rate limiter used the Caddy peer address, aggregating every public user into one bucket and ignoring the real client identity.",
+      "root_cause": "The backend relied on request.client.host without a trusted proxy-aware key function; arbitrary forwarded headers were intentionally not trusted.",
+      "fix": "Pinned the Compose network, made Caddy overwrite a dedicated client-IP header, and made the limiter consume it only when the peer belongs to the configured trusted subnet; untrusted spoofing remains ignored.",
+      "tags": ["rate-limit", "caddy", "proxy", "ip", "availability", "security"],
+      "related_bugs": ["rate-limit-dev-redis-test-isolation-20260913"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T09:05:00+07:00"
+    },
+    {
+      "id": "mutable-release-supply-chain-refs-20260918",
+      "error": "Production Dockerfiles, Compose services, CI service images, and GitHub Actions used mutable version tags or master/latest refs.",
+      "root_cause": "The repository documented immutable digest/SBOM/signing evidence but enforced only the uv latest check and Compose rendering.",
+      "fix": "Resolved current image manifest digests and action tag commits, pinned every release image/action, removed the legacy latest tag, and added a dependency-free verifier executed by CI and tests.",
+      "tags": ["supply-chain", "docker", "github-actions", "reproducibility", "release"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T09:25:00+07:00"
+    },
+    {
+      "id": "legacy-fly-hardcoded-smoke-target-20260918",
+      "error": "The manual legacy Fly workflow deployed without an app input and smoke-tested a hardcoded stale hostname using liveness only.",
+      "root_cause": "Legacy workflow inputs and target validation were absent even though the canonical Compose route was documented as the only verified pilot path.",
+      "fix": "Added explicit yes confirmation, verified app and HTTPS smoke URL inputs, app-scoped deploy, readiness-body validation, and optional tenant_id claims to manual legacy pipelines.",
+      "tags": ["github-actions", "legacy", "fly", "smoke-test", "tenant"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T09:35:00+07:00"
+    },
+    {
+      "id": "video-policy-new-lint-regression-20260918",
+      "error": "The DNS/SSRF policy helper introduced a new lint error through an inline lambda.",
+      "root_cause": "The object-options fallback used a lambda where the repository lint tool rejects assignment expressions.",
+      "fix": "Replaced the lambda with a typed local getter and verified the policy file with Ruff.",
+      "tags": ["video-analysis", "ssrf", "lint", "quality"],
+      "related_bugs": ["video-worker-dns-ssrf-preflight-20260918"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T15:20:00+07:00"
+    },
+    {
+      "id": "release-workflow-shellcheck-regression-20260918",
+      "error": "Actionlint rejected existing CI workflow shell snippets while validating the new release-evidence workflow.",
+      "root_cause": "Several legacy workflow commands used shell constructs that passed YAML parsing but failed actionlint's shellcheck validation.",
+      "fix": "Replaced the fragile dist listing and inline date interpolation with shellcheck-safe commands, then validated all five workflows in the pinned actionlint image.",
+      "tags": ["github-actions", "actionlint", "shellcheck", "release", "quality"],
+      "related_bugs": ["mutable-release-supply-chain-refs-20260918"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T16:35:00+07:00"
+    },
+    {
+      "id": "release-local-docker-daemon-20260918",
+      "error": "Local Trivy scanning and cleanup of the disposable release-check Compose project could not complete because Docker Desktop returned proxy/engine 500 errors.",
+      "root_cause": "The local Docker Desktop Linux engine became unavailable during scanner image pulls and exact test-container stop operations; this is an infrastructure limitation, not a scan pass.",
+      "fix": "Recorded the result as unverified, terminated the exact hung local image-save process, removed generated evidence artifacts, and left no claim of local vulnerability clearance; the CI workflow remains the authoritative HIGH/CRITICAL gate.",
+      "tags": ["docker", "docker-desktop", "trivy", "release", "infrastructure", "blocker"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T16:45:00+07:00"
+    },
+    {
+      "id": "release-image-high-critical-vulnerabilities-20260918",
+      "error": "Pinned release images failed the real Trivy HIGH/CRITICAL gate: the old Nginx image had 37 HIGH findings, the Debian backend had 5 CRITICAL findings after upgrade, and the backup image inherited a vulnerable gosu Go binary.",
+      "root_cause": "Immutable digests prevented drift but were stale against the current vulnerability database; the backup image retained a root-only helper that its non-root service never uses.",
+      "fix": "Moved the release backend to pinned Python 3.12 Alpine, moved the frontend to pinned Nginx 1.31.6 Alpine 3.24, removed unused gosu from the backup image, and added a shared Trivy cache plus 15-minute bounded scan timeout. Fresh local scans produced zero HIGH/CRITICAL results for all three images.",
+      "tags": ["trivy", "vulnerability", "docker", "alpine", "supply-chain", "release"],
+      "related_bugs": ["mutable-release-supply-chain-refs-20260918", "release-local-docker-daemon-20260918"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T17:40:00+07:00"
+    },
+    {
+      "id": "release-scan-publish-rebuild-drift-20260918",
+      "error": "The release workflow scanned locally built images but separately rebuilt them in the publish job, allowing mutable package repositories to produce different published bytes.",
+      "root_cause": "BuildKit provenance/SBOM settings were applied only to the second build; the scan result was not cryptographically tied to the pushed image when Dockerfile steps used apk/apt repositories.",
+      "fix": "Semver publish mode now exports the exact scanned image bytes as compressed artifacts, records archive checksums and image IDs, refuses to overwrite an existing release tag, and pushes those archives before signing and SBOM-attesting the resulting immutable registry digests. Pull requests remain scan-only.",
+      "tags": ["supply-chain", "docker", "reproducibility", "trivy", "release"],
+      "related_bugs": ["release-image-high-critical-vulnerabilities-20260918", "mutable-release-supply-chain-refs-20260918"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T17:55:00+07:00"
+    },
+    {
+      "id": "release-publish-unreviewed-source-20260918",
+      "error": "A semver tag or manual publish input could have published from a source that was not contained in master or whose release tag did not resolve to the checked-out commit.",
+      "root_cause": "The initial guarded workflow validated only the semver shape and publish input, leaving repository branch/tag provenance to external settings.",
+      "fix": "Publish mode now requires the source commit to be contained in master, manual dispatch to run from master, the release tag to resolve to the checked-out commit, and the publish job to pass through the protected release environment.",
+      "tags": ["supply-chain", "github-actions", "release", "provenance", "branch-protection"],
+      "related_bugs": ["release-scan-publish-rebuild-drift-20260918", "legacy-fly-hardcoded-smoke-target-20260918"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T18:20:00+07:00"
+    },
+    {
+      "id": "release-backup-gosu-user-mismatch-20260918",
+      "error": "The backup image removed gosu while production Compose overrode its postgres USER with root, so the inherited Postgres entrypoint could fail before starting the backup loop.",
+      "root_cause": "The image-level non-root assumption and the Compose-level root override contradicted each other; the static image scan did not exercise entrypoint startup with the production user.",
+      "fix": "Removed the root override, created and chowned the backup mount path for postgres uid 70, retained the gosu removal, and verified a disposable mounted-volume runtime smoke plus a fresh Trivy scan with zero HIGH/CRITICAL findings.",
+      "tags": ["backup", "docker", "gosu", "non-root", "release"],
+      "related_bugs": ["release-image-high-critical-vulnerabilities-20260918"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T18:35:00+07:00"
+    },
+    {
+      "id": "release-compose-host-build-drift-20260918",
+      "error": "The canonical production Compose file rebuilt backend, frontend, and backup images on the host instead of consuming the CI-scanned registry artifacts.",
+      "root_cause": "The release workflow produced immutable evidence, but deployment still used local build directives and documentation instructed build --pull.",
+      "fix": "Replaced production build directives with required backend/frontend/backup digest image refs, added a fail-closed digest checker, changed runbooks to pull with --no-build, and made CI render the graph with sanitized placeholder digests.",
+      "tags": ["docker-compose", "supply-chain", "deployment", "reproducibility", "release"],
+      "related_bugs": ["release-scan-publish-rebuild-drift-20260918"],
+      "occurrences": 1,
+      "last_seen": "2026-09-18T18:40:00+07:00"
+    }
+  ]
+}

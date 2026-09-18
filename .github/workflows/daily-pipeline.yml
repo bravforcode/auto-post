@@ -1,20 +1,17 @@
 name: daily-pipeline
 
-# Runs the daily content pipeline against the live Fly.io app.
-# Why: cheap + reliable cron (GitHub's free tier = 2000 min/month for private
-# repos, unlimited for public). Hits /api/v1/content/generate + checks
-# /healthz + verifies the auto-post-th fly app is alive.
-#
-# Auth: production has JWT auth on. We mint a short-lived approver JWT
-# in CI using JWT_SECRET (stored as a repo secret), then call the API.
-# Token expires in 1 hour, then becomes useless.
+# Manual legacy pipeline for a separately approved endpoint.
+# The canonical pilot scheduler is docker-compose.prod.yml; this workflow
+# stays manual until a real target, identity issuer, tenant, and rollback path
+# have been verified in staging.
 
 on:
-  schedule:
-    # 09:00 UTC = 16:00 ICT (Thai). 7/week ~ 0.1% of free tier budget.
-    - cron: "0 9 * * *"
   workflow_dispatch:
-    # Manual trigger from GitHub UI for ad-hoc runs.
+    inputs:
+      tenant_id:
+        description: "Tenant claim for a multi-tenant target (leave empty for single-tenant)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -23,11 +20,14 @@ jobs:
   daily-pipeline:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: production
+    if: github.event_name == 'workflow_dispatch'
 
     steps:
       - name: Mint approver JWT
         env:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          TENANT_ID: ${{ inputs.tenant_id }}
         run: |
           python3 - <<'PY'
           import os, sys, time, uuid, hmac, hashlib, base64, json
@@ -40,6 +40,9 @@ jobs:
               "jti": uuid.uuid4().hex,
               "exp": int(time.time()) + 3600,
           }
+          tenant_id = os.environ.get("TENANT_ID", "").strip()
+          if tenant_id:
+              payload["tenant_id"] = tenant_id
           def b64(d):
               return base64.urlsafe_b64encode(json.dumps(d, separators=(',', ':')).encode()).rstrip(b"=").decode()
           h = b64(header); p = b64(payload)
@@ -56,10 +59,11 @@ jobs:
         env:
           AUTH_TOKEN: ${{ env.AUTH_TOKEN }}
         run: |
+          RUN_DATE="$(date -u +%Y-%m-%d)"
           RESP=$(curl -sS -w "\n%{http_code}" -X POST \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $AUTH_TOKEN" \
-            -d '{"date":"'$(date -u +%Y-%m-%d)'","force":false}' \
+            -d "{\"date\":\"${RUN_DATE}\",\"force\":false}" \
             "${{ vars.AUTO_POST_BASE_URL }}/api/v1/content/generate")
           echo "$RESP"
           HTTP_CODE=$(echo "$RESP" | tail -n1)

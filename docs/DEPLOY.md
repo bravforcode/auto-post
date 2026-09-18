@@ -1,234 +1,288 @@
-# DEPLOY.md — auto-post production deployment
+# Linux VPS deployment — controlled YouTube private pilot
 
-## Target: Fly.io (single-machine, SQLite)
+This deployment is intentionally narrow: one Linux VPS, Postgres, Redis,
+FastAPI, Celery, a dedicated scheduler, daily backups, Caddy HTTPS, and a
+single YouTube channel controlled by the operator. Meta, Instagram, TikTok,
+and advertising are not enabled by this Compose stack.
 
-**Why Fly.io:**
-- Free tier: 1 shared-cpu-1x 256MB machine, 1GB persistent volume
-- Docker-native (we have a Dockerfile)
-- GitHub Actions deploy via `superfly/flyctl-actions` (no local fly CLI needed)
-- Persistent volume mount for SQLite DB
-- Health checks via HTTP
+## Canonical release boundary
 
-**Why not Postgres on Fly:**
-- Free tier doesn't include managed Postgres
-- SQLite + 1 machine is sufficient for V1 traffic (estimate < 10 req/s)
-- Migration to Postgres is a 1-line config swap (see "Migrating to Postgres" below)
+`docker-compose.prod.yml` plus Caddy is the canonical production path for the
+controlled private YouTube pilot. The Fly.io workflow and GitHub content
+pipelines are legacy/manual routes only; their schedules are disabled until a
+real staging target, identity issuer, tenant policy, provider canary, backup
+restore, and rollback path are independently verified. Do not treat a green
+GitHub workflow or a configured Fly hostname as proof that this Compose pilot
+has been deployed.
 
----
+Every release should retain the exact source tag, container image digest,
+SBOM, vulnerability-scan result, and (when enabled by the registry) image
+signature/attestation. CI renders the Compose graph with non-secret
+placeholders; it does not prove a host build, an offsite backup, or a provider
+canary. Unknown image digests and missing scanner/signing evidence remain
+release blockers, not values to guess locally.
 
-## One-time setup
+The checked-in `.github/workflows/release-evidence.yml` is the guarded CI
+entrypoint for this evidence. Pull requests build all release images and run
+actionlint, immutable-pin verification, SBOM generation, and HIGH/CRITICAL
+vulnerability scanning without publishing. A semver tag runs the same scan,
+exports the exact scanned image bytes, and lets the separate publish job push
+those bytes before signing/attesting their immutable registry digests with the
+generated SBOM. Manual dispatch defaults to scan-only; publishing requires an
+explicit approval input and a `vX.Y.Z` release tag. The publish path only
+accepts a source commit contained in `master`, requires the release tag to
+resolve to that exact commit, and targets the protected GitHub `release`
+environment. Configure required reviewers and tag/branch rules there before
+enabling registry writes.
 
-### 1. Create Fly.io account
-- Sign up at https://fly.io (free tier — credit card NOT required for free apps)
-- Install flyctl locally OR use the GitHub Actions deploy workflow (preferred — no local install)
+The checked-in release images are pinned by digest and verified by
+`scripts/verify_release_pins.py`. The current references were resolved on
+2026-09-18 for Python 3.12 Alpine (backend), Python 3.12 slim-bookworm (legacy
+root image), uv 0.11.8, Bun 1.3.14-alpine, Nginx 1.31.6-alpine3.24, Postgres
+16-alpine, pgvector Postgres 16, Redis 7-alpine,
+Caddy 2.8-alpine. Re-resolve and review every digest when deliberately
+updating a base image; do not replace a digest with a version-only tag.
 
-### 2. Create the app
-```bash
-# OPTION A: local flyctl
-flyctl apps create auto-post
-flyctl volumes create auto_post_data --size 1 --region sin
+### External release gates
 
-# OPTION B: through fly.io dashboard
-# 1. Go to https://fly.io/dashboard
-# 2. Click "New App" -> name: auto-post -> region: Singapore
-# 3. After creation, go to "Volumes" -> "Create Volume" -> name: auto_post_data -> size: 1GB -> region: sin
-```
+The local branch cannot prove these gates without the operator's infrastructure
+and credentials. Record the evidence with the release rather than treating a
+green local test run as a substitute:
 
-### 3. Set secrets (DO NOT commit these)
-```bash
-flyctl secrets set \
-  JWT_SECRET="$(openssl rand -hex 32)" \
-  CORS_ORIGINS="https://graxia-os-funnel.vercel.app" \
-  STRIPE_SECRET_KEY="sk_live_..." \
-  STRIPE_WEBHOOK_SECRET="whsec_..." \
-  YOUTUBE_CLIENT_ID="..." \
-  YOUTUBE_CLIENT_SECRET="..." \
-  YOUTUBE_REFRESH_TOKEN="..."
-```
+| Gate | Owner | Required evidence |
+| --- | --- | --- |
+| Disposable staging API and worker | infrastructure operator | `verify_pilot.py` output showing strict JWT, exact CORS, tenant/site namespace, database, readiness, and authenticated HTTPS worker checks; cleanup confirmation |
+| Private YouTube canary | channel owner | one allowlisted, rights-cleared asset; upload response/video ID; YouTube Studio confirmation that visibility is `private`; no public/provider publishing outside the approved channel |
+| Offsite backup and restore | infrastructure operator | encrypted/immutable object-storage copy, checksum, disposable restore into `auto_post_restore`, migration head `0018_video_analysis_tenant_idempotency`, and row-count comparison |
+| Supply-chain release evidence | release administrator | CI URL, immutable source tag, image digest, SBOM, vulnerability scan, signature/attestation, and workflow/actionlint validation |
+| Host deployment and rollback | infrastructure operator | Caddy HTTPS checks, monitor recovery alert, scheduler stop/start evidence, and rollback to the prior tested tag |
 
-### 4. Add FLY_API_TOKEN to GitHub repo secrets
-- Get your token: `flyctl auth token` (or via dashboard)
-- Repo → Settings → Secrets and variables → Actions → New repository secret
-- Name: `FLY_API_TOKEN` | Value: `<paste>`
+`TENANT_MODE` is authoritative. Set `TENANT_MODE=single` for the documented
+single-tenant compatibility mode (legacy rows may keep a NULL tenant); set
+`TENANT_MODE=multi` only when every authenticated user and user-originated
+task carries a tenant claim/payload. `ENABLE_TENANT_SCOPING` is deprecated
+compatibility input and must not be used to leave staging or production mode
+implicit. The production examples below explicitly select `single`; change
+that value deliberately when operating a fully tenant-bound deployment.
 
-### 5. Push to main
-```bash
-git push origin main
-```
-- Triggers `.github/workflows/ci.yml` (tests)
-- If green, triggers `.github/workflows/deploy.yml` (build + deploy to Fly.io)
-- Deploy takes ~2 minutes
-- Smoke test: `curl https://auto-post.fly.dev/healthz`
+The scheduler is the only service allowed to see YouTube OAuth secrets or the
+writable pilot-asset mount. It can create only private videos.
 
----
+The video-analysis worker is a separate, public-only service and is not
+started by this Compose file. If the API uses it, `VIDEO_ANALYSIS_WORKER_URL`
+must be HTTPS and the worker must require the same token stored in
+`secrets/video_analysis_worker_token.txt`.
 
-## Operations
+## Prerequisites
 
-### Check health
-```bash
-curl https://auto-post.fly.dev/healthz
-# {"ok":true,"env":"production","auth":"jwt","database":"sqlite+aiosqlite:////data/auto_post.db"}
-```
+- A Linux VPS with Docker Engine and the Docker Compose plugin.
+- A domain with an A/AAAA record pointing to the VPS, and inbound TCP 80/443.
+- A rights-cleared, newly created pilot clip placed in the designated asset
+  directory. Do not mount a general media library.
+- A Google OAuth refresh token for the operator-controlled channel with the
+  youtube.upload scope. An API key cannot upload or delete videos.
+- An SMTP relay for operator alerts.
+- A CI-passing release tag. Deployment is a manual Compose action from that
+  tag; do not deploy an unreviewed working tree.
 
-### View logs
-```bash
-flyctl logs --app auto-post
-```
+## Provision the host
 
-### SSH into container
-```bash
-flyctl ssh console --app auto-post
-# Inside: cd /app && ls -la /data
-```
+Clone the release tag into a root-owned deployment directory:
 
-### Restart
-```bash
-flyctl apps restart auto-post
-```
+~~~bash
+sudo install -d -m 0750 /srv/auto-post
+sudo chown "$USER":"$USER" /srv/auto-post
+cd /srv/auto-post
+git clone <your-repository-url> .
+git checkout <release-tag>
+mkdir -p secrets pilot-assets
+chmod 0700 secrets pilot-assets
+cp .env.production.example .env.production
+~~~
 
-### Scale (when revenue justifies)
-```bash
-# Add 1GB RAM
-flyctl scale memory 1024 --app auto-post
+Set DOMAIN, CADDY_EMAIL, CORS_ORIGINS, the non-secret YouTube client ID, SMTP
+metadata, and PILOT_ASSET_HOST_DIR in .env.production. CORS_ORIGINS must be the
+single exact HTTPS origin, for example https://pilot.example.com.
 
-# Multi-region (requires Postgres — see below)
-flyctl regions add sin hkg nrt --app auto-post
-```
+Create each secret as a one-line, mode-0600 file. Keep the shell history and
+terminal capture free of secret values. `JWT_SECRET` is read byte-for-byte:
+do not add a final newline and do not trim the file. The raw value may be a
+comma-separated rotation list; every non-empty segment must be at least 32
+UTF-8 bytes and consist only of printable ASCII characters (`0x21`-`0x7e`),
+with no whitespace, control/format characters, comma material, or Unicode
+confusable separators. Empty segments are invalid.
 
----
+~~~bash
+umask 077
+printf %s '<postgres-password>' > secrets/postgres_password.txt
+printf %s '<postgresql+asyncpg DSN for postgres:5432/auto_post>' > secrets/database_url.txt
+# tr removes OpenSSL's output newline (and CR defensively); the resulting file
+# has no trailing byte.
+openssl rand -hex 32 | tr -d '\r\n' > secrets/jwt_secret.txt
+printf %s '<youtube-oauth-client-secret>' > secrets/youtube_client_secret.txt
+printf %s '<youtube-oauth-refresh-token>' > secrets/youtube_refresh_token.txt
+printf %s '<smtp-password>' > secrets/smtp_password.txt
+printf %s '<video-analysis-worker-token>' > secrets/video_analysis_worker_token.txt
+chmod 0600 secrets/*.txt
+~~~
 
-## Database operations
+The checked-in production example sets `ENV=production` and
+`TENANT_MODE=single`. If switching it to `multi`, also set a non-empty
+`DEFAULT_TENANT_ID` for explicitly system-owned seed/maintenance jobs and
+ensure all API-issued/user-originated work is tenant-bound. Startup refuses
+an invalid raw JWT secret, empty rotation segment, missing explicit
+`TENANT_MODE`, or an empty secret outside development single-tenant open mode.
 
-### Initialize schema (first deploy)
-The Dockerfile's `CMD` runs `python scripts/init_schema_sqlite.py` automatically on every container start (idempotent). The DB file lives at `/data/auto_post.db` on the persistent volume.
+The database DSN is consumed only from the database_url secret. It must point
+at the Compose postgres service, not localhost. If its password has reserved
+URL characters, URL-encode that password.
 
-To verify:
-```bash
-flyctl ssh console --app auto-post
-ls -la /data
-python -c "import sqlite3; print(sqlite3.connect('/data/auto_post.db').execute('SELECT COUNT(*) FROM affiliate_programs').fetchone())"
-```
+Do not add secrets/, pilot-assets/, .env.production, or backup archives to git.
 
-### Backup
-```bash
-flyctl ssh console --app auto-post
-cp /data/auto_post.db /data/backup-$(date +%F).db
-# Then: flyctl ssh sftp get /data/backup-YYYY-MM-DD.db ./local-backup.db
-```
+## DNS and HTTPS
 
-### Migrating to Postgres (when traffic > 10 req/s)
+Before starting Caddy, point DOMAIN at the VPS and confirm DNS propagation:
 
-1. Create managed Postgres:
-   - Fly.io: `flyctl postgres create --name auto-post-pg --region sin`
-   - OR use Neon / Supabase / RDS (cheaper at small scale)
-2. Set DATABASE_URL to asyncpg DSN:
-   ```bash
-   flyctl secrets set DATABASE_URL="postgresql+asyncpg://user:pass@host:5432/auto_post"
-   ```
-3. Run migrations:
-   ```bash
-   flyctl ssh console --app auto-post
-   cd /app && alembic upgrade head
-   ```
-4. Remove `python scripts/init_schema_sqlite.py` from Dockerfile CMD (it can't init Postgres)
+~~~bash
+dig +short pilot.example.com A
+curl -I http://pilot.example.com
+~~~
 
----
+Caddy obtains and renews TLS certificates automatically after it can receive
+HTTP-01 traffic on ports 80 and 443. The Compose file exposes no database,
+Redis, API, worker, or scheduler port to the Internet; Caddy is the sole
+public listener.
 
-## Stripe webhook configuration
+## First deployment
 
-### Production: Stripe Dashboard → Webhooks → Add endpoint
-- URL: `https://auto-post.fly.dev/api/v1/funnel/stripe-webhook`
-- Events to send: `checkout.session.completed`
-- After creation, copy the **signing secret** (`whsec_...`) into `STRIPE_WEBHOOK_SECRET` fly secret:
-  ```bash
-  flyctl secrets set STRIPE_WEBHOOK_SECRET="whsec_..."
-  ```
+Set `BACKEND_IMAGE`, `FRONTEND_IMAGE`, and `BACKUP_IMAGE` to the exact GHCR
+references emitted by the release-evidence workflow, including each
+`@sha256:` digest. Do not use tag-only refs and do not build production images
+on the host. The migrate service completes Alembic before API, worker,
+scheduler, and monitor services are allowed to start.
 
-### Local dev: `stripe listen`
-```bash
-stripe listen --forward-to localhost:8000/api/v1/funnel/stripe-webhook
-# Copy the whsec_... it prints into .env as STRIPE_WEBHOOK_SECRET
-```
+~~~bash
+export BACKEND_IMAGE='ghcr.io/bravforcode/auto-post/backend:vX.Y.Z@sha256:REPLACE_WITH_BACKEND_DIGEST'
+export FRONTEND_IMAGE='ghcr.io/bravforcode/auto-post/frontend:vX.Y.Z@sha256:REPLACE_WITH_FRONTEND_DIGEST'
+export BACKUP_IMAGE='ghcr.io/bravforcode/auto-post/backup:vX.Y.Z@sha256:REPLACE_WITH_BACKUP_DIGEST'
+python3 scripts/verify_release_compose.py
+docker compose --env-file .env.production -f docker-compose.prod.yml pull
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --no-build
+docker compose --env-file .env.production -f docker-compose.prod.yml ps
+docker compose --env-file .env.production -f docker-compose.prod.yml logs --tail=100 migrate
+~~~
 
----
+Verify the expected schema revision and HTTPS endpoint:
 
-## CI/CD
+~~~bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec postgres psql -U auto_post -d auto_post -c 'SELECT version_num FROM alembic_version'
+curl --fail --show-error https://pilot.example.com/healthz
+curl --fail --show-error https://pilot.example.com/readyz
+~~~
 
-### Workflow: `.github/workflows/ci.yml` (existing)
-- Trigger: every push to main, every PR
-- Runs: pytest (44 backend + 11 frontend)
-- Required: green for merge
+The public Caddy route does not expose `/metrics`. If metrics are scraped,
+connect from an internal monitoring network directly to the API service and
+keep the endpoint out of browser-facing routes. The API image does not trust
+arbitrary forwarded headers. Caddy overwrites `X-Auto-Post-Client-IP`, and the
+rate limiter accepts it only from the pinned `172.30.0.0/24` Compose network;
+keep the API service unexposed and do not widen that subnet without updating
+the limiter contract and its tests.
 
-### Workflow: `.github/workflows/deploy.yml` (new)
-- Trigger: push to main (with path filter on backend/automation/scripts/tools/requirements.txt/Dockerfile/fly.toml)
-- Steps:
-  1. Re-run tests (gate)
-  2. Build Docker image (multi-stage, BuildKit cache)
-  3. Push to `ghcr.io/<repo>:<sha>`
-  4. Install flyctl
-  5. `flyctl deploy --strategy immediate`
-  6. Smoke test `/healthz`
-  7. On failure: dump flyctl status JSON
+The expected revision is 0018_video_analysis_tenant_idempotency. See
+[MIGRATIONS.md](MIGRATIONS.md) for the complete chain.
 
-### Required GitHub secrets
-- `FLY_API_TOKEN` (only one — Fly API token, see step 4 above)
-- `GITHUB_TOKEN` (auto-provided)
+## Windows host (Task Scheduler)
 
-### Manual deploy (no CI)
-```bash
-flyctl deploy --remote-only
-```
+For a Windows-hosted API, use the native Task Scheduler installer. It runs
+`python -m alembic upgrade head` first, refuses a missing PostgreSQL DSN,
+requires every comma-separated JWT rotation secret to be at least 32 UTF-8
+bytes of the same printable-ASCII/no-whitespace policy, and registers only
+file paths in the task definition. Secret values are never placed in task
+arguments. Keep the secret files outside git and grant read access only to the
+account that runs the task. The Windows preflight defaults to
+`TENANT_MODE=single`; pass `-TenantMode multi` to
+`run_windows_production.ps1` only after configuring tenant-bound workers and
+`DEFAULT_TENANT_ID`.
 
----
+~~~powershell
+New-Item -ItemType Directory -Force C:\auto-post\secrets | Out-Null
+# Create these one-line files without printing their values:
+#   C:\auto-post\secrets\database_url.txt
+#   C:\auto-post\secrets\jwt_secret.txt
+# Example secret generation with no trailing newline (requires OpenSSL):
+openssl rand -hex 32 | Set-Content -NoNewline -Encoding ascii C:\auto-post\secrets\jwt_secret.txt
 
-## Monitoring
+# The runner's explicit production mode; use single for compatibility or
+# choose multi only after configuring tenant-bound workers.
+$env:TENANT_MODE = "single"
 
-### Health endpoints
-- `GET /healthz` — liveness (no I/O)
-- `GET /readyz` — readiness (checks DB + broker)
-- `GET /metrics` — Prometheus metrics (db_rows, request counts, durations)
+.\scripts\install_windows_production_task.ps1 `
+  -DatabaseUrlFile C:\auto-post\secrets\database_url.txt `
+  -JwtSecretFile C:\auto-post\secrets\jwt_secret.txt `
+  -TenantMode single `
+  -DefaultTenantId "" `
+  -CorsOrigins https://pilot.example.com `
+  -RedisUrl redis://127.0.0.1:6379/0 `
+  -BrokerUrl redis://127.0.0.1:6379/1 `
+  -ResultBackend redis://127.0.0.1:6379/2 `
+  -RunAsSystem
 
-### Wire to your monitoring
-- Fly.io has built-in metrics at https://fly.io/apps/auto-post/monitoring
-- For external: scrape `/metrics` with Prometheus or Datadog Agent
+Get-ScheduledTask -TaskName AutoPostProductionApi
+Start-ScheduledTask -TaskName AutoPostProductionApi
+Invoke-WebRequest http://127.0.0.1:8000/readyz
+~~~
 
-### Alerts (suggested)
-- `/healthz` non-200 for >2 min
-- `/readyz` 503 for >1 min
-- DB row count of `revenue_snapshots` not changing (revenue stale)
+The task binds to `127.0.0.1` by default; put a TLS-capable reverse proxy in
+front of it before allowing external access. Rerun the installer for each
+release so the migration gate executes again. The task intentionally starts
+the API only: Celery worker/beat and any publisher remain separate, reviewed
+operations and are not enabled by this setup.
 
----
+## Pilot-specific launch checks
 
-## Cost estimate (V1, < 100 req/s)
-- Fly.io shared-cpu-1x 256MB: **$0/month** (free tier includes 3 shared machines)
-- 1GB persistent volume: **$0.15/month**
-- Stripe: per-transaction only (2.65% + ฿10 for PromptPay)
-- YouTube API: free (quota: 10,000 units/day)
-- Meta API: free (organic posting)
+Before allowing the scheduler to run:
 
-**Total fixed cost: ~$0.15/month** until traffic justifies upgrading.
+1. Put only the new, rights-cleared test clip in PILOT_ASSET_HOST_DIR.
+2. Confirm the scheduler sees it at /pilot-assets and that the host directory
+   is not a symlink to a broader library.
+3. Confirm the compose scheduler environment forces PILOT_MODE=true,
+   YOUTUBE_PRIVACY_STATUS=private, and YOUTUBE_PIPELINE_CONFIRM_LIVE=1.
+4. Confirm the YouTube OAuth scope is youtube.upload and the browser account
+   controls the destination channel.
+5. Verify SMTP arrival with the alert test described in the pilot runbook.
 
----
+Run one controlled cycle only after those checks:
 
-## What I did NOT do (out of scope for V1)
-- Multi-region replication (need Postgres first)
-- Auto-scaling rules (single machine handles V1 traffic)
-- Backup automation (manual `flyctl ssh` + cp)
-- Monitoring/alerting (Fly.io built-in is enough for V1)
-- CI for frontend (only backend tests in CI; frontend builds manually)
+~~~bash
+docker compose --env-file .env.production -f docker-compose.prod.yml run --rm scheduler python scripts/pilot_scheduler.py --once
+~~~
 
----
+This may create a real private YouTube video. Do not use it as a generic smoke
+command or point it at unreviewed footage.
 
-## Security checklist
-- [x] `.env` not in git (.gitignore)
-- [x] `.env.production.example` has only fake values
-- [x] JWT_SECRET required in production (boot fails if empty)
-- [x] CORS_ORIGINS strict (no wildcard in prod)
-- [x] Stripe webhook signature verified (HMAC-SHA256)
-- [x] Webhook idempotency (ProcessedStripeEvent dedup)
-- [x] Open-redirect prevented (`/go/<slug>` slug regex)
-- [x] No real secrets in chat log (operator should rotate after any leak)
+## Upgrades and rollback
 
----
+For every update, take and validate a fresh backup first, deploy a CI-passing
+tag, and inspect the migration log before enabling the scheduler:
 
-**Added 2026-08-30 as part of monetization v1 production-hardening.**
+~~~bash
+docker compose --env-file .env.production -f docker-compose.prod.yml exec backup python3 /app/backup_postgres.py
+git fetch --tags
+git checkout <new-release-tag>
+# Re-export the three immutable image refs for the tested prior release.
+docker compose --env-file .env.production -f docker-compose.prod.yml pull
+docker compose --env-file .env.production -f docker-compose.prod.yml up -d --no-build
+~~~
+
+To immediately stop uploads without stopping review or API access:
+
+~~~bash
+docker compose --env-file .env.production -f docker-compose.prod.yml stop scheduler
+~~~
+
+To roll application code back, stop the scheduler, check out the prior
+compatible tag, rebuild, and restart API/worker/monitor. Do not downgrade the
+database blindly: restore the verified backup into a disposable database first
+and use a tested migration path. The detailed safety, cleanup, backup, and
+incident procedure is in
+[RUNBOOK_YOUTUBE_PRIVATE_PILOT.md](RUNBOOK_YOUTUBE_PRIVATE_PILOT.md).

@@ -82,6 +82,10 @@ def _render_drop_ddl() -> str:
 
 
 def upgrade() -> None:
+    # content_articles.embedding is VECTOR(1536), so the server extension
+    # must exist before the first table DDL on PostgreSQL.
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute("CREATE EXTENSION IF NOT EXISTS vector")
     for stmt in _render_create_ddl().split(";"):
         if stmt.strip():
             op.execute(stmt.strip())

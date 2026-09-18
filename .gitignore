@@ -11,6 +11,7 @@ dist/
 # local runtime artifacts
 *.db
 *.log
+.local/
 .claude-flow/
 .lean-ctx-init
 .ruflo/
@@ -54,3 +55,7 @@ docs/content/generated/daily-*.json
 # at run start, removed on exit). Same model as the daily-*.json
 # above: runtime artifact, not source.
 .run_daily.lock
+
+# Controlled private-pilot deployment material.
+secrets/
+pilot-assets/

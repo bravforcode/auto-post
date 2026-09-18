@@ -7,6 +7,8 @@ import asyncio
 import logging
 import time
 
+from backend.content_engine_service import safe_exception_summary, sanitized_task_exception
+
 logger = logging.getLogger(__name__)
 
 
@@ -24,6 +26,11 @@ def execute_managed_async_task(
             "managed_task %s ok in %.2fs", task_name, time.monotonic() - started
         )
         return result
-    except Exception:
-        logger.exception("managed_task %s failed", task_name)
-        raise
+    except Exception as exc:
+        logger.error(
+            "managed_task %s failed category=%s",
+            task_name,
+            safe_exception_summary(exc),
+            exc_info=False,
+        )
+        raise sanitized_task_exception(exc) from None

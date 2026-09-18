@@ -9,6 +9,7 @@ Why structlog: 2 reasons over stdlib logging:
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from typing import Any
 
@@ -22,6 +23,11 @@ def configure_logging(env: str) -> None:
     Development: key=value with colour (when stderr is a TTY).
     """
     is_dev = env == "development"
+    default_level = logging.DEBUG if is_dev else logging.INFO
+    requested_level = os.getenv("LOG_LEVEL", "").strip().upper()
+    log_level = getattr(logging, requested_level, default_level)
+    if not isinstance(log_level, int):
+        log_level = default_level
 
     timestamper = structlog.processors.TimeStamper(fmt="iso", utc=True)
 
@@ -46,7 +52,7 @@ def configure_logging(env: str) -> None:
     structlog.configure(
         processors=shared_processors + [renderer],
         wrapper_class=structlog.make_filtering_bound_logger(
-            logging.INFO if not is_dev else logging.DEBUG
+            log_level
         ),
         context_class=dict,
         logger_factory=structlog.PrintLoggerFactory(file=sys.stdout),
@@ -67,4 +73,4 @@ def configure_logging(env: str) -> None:
     )
     root = logging.getLogger()
     root.handlers = [handler]
-    root.setLevel(logging.INFO if not is_dev else logging.DEBUG)
+    root.setLevel(log_level)

@@ -1,0 +1,12 @@
+# Optional local override for the hybrid topology.
+# Run together with the production control plane only after the external
+# worker URL/token and all production secrets have been created.
+services:
+  api:
+    environment:
+      VIDEO_ANALYSIS_WORKER_URL: ${VIDEO_ANALYSIS_WORKER_URL:?set worker URL}
+      VIDEO_ANALYSIS_TIMEOUT_SEC: ${VIDEO_ANALYSIS_TIMEOUT_SEC:-900}
+  video_analysis_worker:
+    environment:
+      VIDEO_ANALYSIS_WORKER_URL: ${VIDEO_ANALYSIS_WORKER_URL:?set worker URL}
+      VIDEO_ANALYSIS_TIMEOUT_SEC: ${VIDEO_ANALYSIS_TIMEOUT_SEC:-900}

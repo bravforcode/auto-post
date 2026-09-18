@@ -14,7 +14,7 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-TEST_SECRET = "test-obs-secret-" + uuid.uuid4().hex[:8]
+TEST_SECRET = "test-obs-secret-" + uuid.uuid4().hex
 os.environ["JWT_SECRET"] = TEST_SECRET
 os.environ.setdefault("ENV", "development")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
@@ -23,9 +23,11 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 @pytest.fixture
 async def client():
     from backend.main import app
+    from backend.app import config as cfg
     from backend.app.database import Base, engine
     from backend.app import metrics as metrics_mod
 
+    cfg.reset_settings(env="development", jwt_secret=TEST_SECRET)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
@@ -57,6 +59,21 @@ async def test_metrics_includes_help_and_type_lines(client):
     assert "# TYPE http_request_duration_seconds histogram" in body
     assert "# HELP app_start_time_seconds" in body
     assert "# TYPE app_start_time_seconds gauge" in body
+
+
+async def test_video_analysis_metrics_cover_runtime_failure_dimensions(client):
+    from backend.app.metrics import metrics
+
+    metrics.video_analysis_stage_duration_seconds.observe(0.2, stage="worker_request", outcome="ok")
+    metrics.video_analysis_timeouts_total.inc(stage="ocr", provider="local")
+    metrics.video_analysis_coverage_total.inc(stage="ocr", outcome="incomplete")
+    metrics.video_analysis_blocked_publishes_total.inc(reason="analysis_review_pending")
+    body = (await client.get("/metrics")).text
+    assert "# HELP video_analysis_stage_duration_seconds" in body
+    assert "video_analysis_stage_duration_seconds_bucket{" in body
+    assert "video_analysis_timeouts_total{" in body
+    assert "video_analysis_coverage_total{" in body
+    assert "video_analysis_blocked_publishes_total{" in body
 
 
 async def test_http_requests_counter_increments(client):

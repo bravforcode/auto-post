@@ -29,6 +29,11 @@ MODEL_PRICING_USD_PER_1M = {
 DEFAULT_DAILY_CAP_USD = 5.0
 
 
+
+class UnknownModelError(ValueError, KeyError):
+    """Typed unknown-model error compatible with older KeyError callers."""
+
+
 def compute_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
     """Return the USD cost for one API call. Raises ValueError for
     unknown models so a typo in the model string fails loud with
@@ -37,7 +42,7 @@ def compute_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> 
     try:
         p = MODEL_PRICING_USD_PER_1M[model]
     except KeyError as exc:
-        raise ValueError(
+        raise UnknownModelError(
             f"unknown model {model!r}; add it to MODEL_PRICING_USD_PER_1M "
             f"in backend/app/ai/cost_table.py or pick a known model"
         ) from exc

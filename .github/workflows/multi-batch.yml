@@ -1,21 +1,16 @@
-# Multi-batch daily scheduler.
-# Triggers 3 pipeline runs per day at varied hours to spread content
-# release (YouTube's algorithm favors consistent cadence, not bursts).
-#
-# GitHub Actions cron: 0 1,9,17 * * *  (1am, 9am, 5pm UTC = 8am/4pm/12am ICT)
-#
-# Why not just run more often in the same workflow? Cron timing is
-# granular only to the hour. Three separate triggers per day = the
-# closest you can get to "3 posts/day" without paid scheduler services.
+# Manual legacy batch pipeline.
+# The canonical pilot scheduler is docker-compose.prod.yml. Scheduled GitHub
+# publishing stays disabled until the target and rollback path are verified.
 
 name: multi-batch-pipeline
 
 on:
-  schedule:
-    - cron: "0 1 * * *"   # 1am UTC = 8am ICT
-    - cron: "0 9 * * *"   # 9am UTC = 4pm ICT
-    - cron: "0 17 * * *"  # 5pm UTC = midnight ICT
   workflow_dispatch:
+    inputs:
+      tenant_id:
+        description: "Tenant claim for a multi-tenant target (leave empty for single-tenant)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -24,13 +19,16 @@ jobs:
   batch:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: production
+    if: github.event_name == 'workflow_dispatch'
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Mint approver JWT
         env:
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          TENANT_ID: ${{ inputs.tenant_id }}
         run: |
           python3 - <<'PY'
           import os, time, uuid, hmac, hashlib, base64, json
@@ -42,6 +40,9 @@ jobs:
               "jti": uuid.uuid4().hex,
               "exp": int(time.time()) + 3600,
           }
+          tenant_id = os.environ.get("TENANT_ID", "").strip()
+          if tenant_id:
+              payload["tenant_id"] = tenant_id
           def b64(d):
               return base64.urlsafe_b64encode(json.dumps(d, separators=(',', ':')).encode()).rstrip(b"=").decode()
           h, p = b64(header), b64(payload)
@@ -55,10 +56,11 @@ jobs:
         env:
           AUTH_TOKEN: ${{ env.AUTH_TOKEN }}
         run: |
+          RUN_DATE="$(date -u +%Y-%m-%d)"
           RESP=$(curl -sS -w "\n%{http_code}" -X POST \
             -H "Content-Type: application/json" \
             -H "Authorization: Bearer $AUTH_TOKEN" \
-            -d '{"date":"'$(date -u +%Y-%m-%d)'","force":false}' \
+            -d "{\"date\":\"${RUN_DATE}\",\"force\":false}" \
             "${{ vars.AUTO_POST_BASE_URL }}/api/v1/content/generate")
           echo "$RESP"
           HTTP_CODE=$(echo "$RESP" | tail -n1)

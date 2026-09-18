@@ -1,0 +1,18 @@
+{
+  "schema_version": "1",
+  "description": "Local gold corpus template. Do not add private media or raw PII to a shared repository. Change human_annotated to true only after a human has actually reviewed the complete corpus.",
+  "human_annotated": false,
+  "entries": [
+    {
+      "id": "thai_subtitle_001",
+      "path": "C:/path/to/clip.mp4",
+      "language": "th",
+      "slice": "thai_subtitle",
+      "ground_truth": {
+        "transcript": "ใส่ transcript ที่ตรวจโดยมนุษย์",
+        "ocr": "ข้อความบนจอที่ตรวจโดยมนุษย์",
+        "critical_tokens": ["ราคา", "วันที่", "50%"]
+      }
+    }
+  ]
+}

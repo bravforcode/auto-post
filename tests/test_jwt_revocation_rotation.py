@@ -48,7 +48,7 @@ def test_revoked_token_is_rejected(_isolate_auth, monkeypatch):
     # Strict mode with a known secret
     cfg.settings = Settings(
         _env_file=None,
-        jwt_secret="revoke-test-secret",
+        jwt_secret="r" * 32,
         env="development",
     )
     # Ensure the main module sees the same settings instance
@@ -97,7 +97,7 @@ def test_rotation_accepts_both_old_and_new_signatures(_isolate_auth):
     """Operator sets JWT_SECRET='new,old'. Tokens signed with either
     secret must verify. Tokens signed with an unknown third secret
     must still 401."""
-    from jose import jwt
+    import jwt
     from datetime import UTC, datetime, timedelta
     import uuid
 
@@ -105,9 +105,9 @@ def test_rotation_accepts_both_old_and_new_signatures(_isolate_auth):
     from backend.app.auth import decode_token
     from backend.app import config as cfg
 
-    old = "old-secret-123"
-    new = "new-secret-456"
-    unknown = "unknown-secret-789"
+    old = "o" * 32
+    new = "n" * 32
+    unknown = "u" * 32
 
     # Helper: mint a token directly with a given secret (bypass the
     # global settings so we control which secret signs what).
@@ -153,13 +153,13 @@ def test_rotation_new_tokens_use_primary_secret(_isolate_auth):
     """create_access_token must sign with the FIRST secret in the
     rotation list (the primary). That way new sessions are on the
     new key and the old key can eventually be retired."""
-    from jose import jwt
+    import jwt
     from backend.app.config import Settings
     from backend.app import config as cfg
 
     cfg.settings = Settings(
         _env_file=None,
-        jwt_secret="primary,secondary",
+        jwt_secret=f'{"p" * 32},{"s" * 32}',
         env="development",
     )
     import backend.app.auth as auth_mod
@@ -175,12 +175,12 @@ def test_rotation_new_tokens_use_primary_secret(_isolate_auth):
     ok_primary = False
     ok_secondary = False
     try:
-        jwt.decode(tok, "primary", algorithms=["HS256"])
+        jwt.decode(tok, "p" * 32, algorithms=["HS256"])
         ok_primary = True
     except Exception:
         pass
     try:
-        jwt.decode(tok, "secondary", algorithms=["HS256"])
+        jwt.decode(tok, "s" * 32, algorithms=["HS256"])
         ok_secondary = True
     except Exception:
         pass
@@ -200,7 +200,7 @@ def test_rotation_revokes_tokens_signed_with_old_secret(_isolate_auth):
     401, not 200.
     """
     import asyncio
-    from jose import jwt
+    import jwt
 
     from backend.app.config import Settings
     from backend.app.auth import (
@@ -209,8 +209,8 @@ def test_rotation_revokes_tokens_signed_with_old_secret(_isolate_auth):
     )
     from backend.app import config as cfg
 
-    old = "old-secret-rotate-test"
-    new = "new-secret-rotate-test"
+    old = "o" * 32
+    new = "n" * 32
 
     # Phase 1: operator starts with old secret only. Mint a token
     # through the production path so its jti is tracked in
@@ -219,6 +219,7 @@ def test_rotation_revokes_tokens_signed_with_old_secret(_isolate_auth):
         _env_file=None,
         jwt_secret=old,
         env="development",
+        jwt_rotation_single_process_confirmed=True,
     )
     import backend.app.auth as auth_mod
     import backend.main as main_mod
@@ -231,7 +232,7 @@ def test_rotation_revokes_tokens_signed_with_old_secret(_isolate_auth):
     clear_issued_jtis_for_tests()
 
     old_token = create_access_token(email="u@rotate.test", role="approver")
-    old_jti = jwt.get_unverified_claims(old_token)["jti"]
+    old_jti = jwt.decode(old_token, options={"verify_signature": False})["jti"]
     assert old_jti in auth_mod._issued_jtis, (
         f"create_access_token should track jti in _issued_jtis; got keys: {list(auth_mod._issued_jtis.keys())[:3]}"
     )
@@ -265,7 +266,7 @@ def test_rotation_revoke_via_endpoint_invalidates_old_token(_isolate_auth):
     the call, an in-flight request with the old-secret token gets
     401, not 200.
     """
-    from jose import jwt
+    import jwt
     from datetime import UTC, datetime, timedelta
     import uuid
     from fastapi.testclient import TestClient
@@ -275,13 +276,14 @@ def test_rotation_revoke_via_endpoint_invalidates_old_token(_isolate_auth):
     import backend.app.auth as auth_mod
     import backend.main as main_mod
 
-    old = "old-secret-endpoint-test"
-    new = "new-secret-endpoint-test"
+    old = "o" * 32
+    new = "n" * 32
 
     cfg.settings = Settings(
         _env_file=None,
         jwt_secret=old,
         env="development",
+        jwt_rotation_single_process_confirmed=True,
     )
     auth_mod.settings = cfg.settings
     main_mod.settings = cfg.settings
@@ -336,8 +338,9 @@ def test_rotation_idempotent_on_same_secret(_isolate_auth):
 
     cfg.settings = Settings(
         _env_file=None,
-        jwt_secret="stable-secret",
+        jwt_secret="s" * 32,
         env="development",
+        jwt_rotation_single_process_confirmed=True,
     )
     auth_mod.settings = cfg.settings
     main_mod.settings = cfg.settings
@@ -349,8 +352,8 @@ def test_rotation_idempotent_on_same_secret(_isolate_auth):
     import asyncio
 
     # First call: 0 jti's to flush (nothing minted).
-    flushed1 = asyncio.run(rotate_jwt_secrets(new_primary="stable-secret", old_secrets=[]))
+    flushed1 = asyncio.run(rotate_jwt_secrets(new_primary="s" * 32, old_secrets=[]))
     # Second call with same primary: still 0.
-    flushed2 = asyncio.run(rotate_jwt_secrets(new_primary="stable-secret", old_secrets=[]))
+    flushed2 = asyncio.run(rotate_jwt_secrets(new_primary="s" * 32, old_secrets=[]))
     assert flushed1 == 0
     assert flushed2 == 0

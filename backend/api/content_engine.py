@@ -1,34 +1,39 @@
 """Content Engine API routes for the APEX funnel pipeline."""
-import asyncio
 import logging
+import re as _re
 import uuid as _uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header as _Header, HTTPException, Query, Request
+from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-
-logger = logging.getLogger(__name__)
+import stripe as _stripe
 
 from backend.app.database import get_db
 from backend.app.auth import Principal, get_current_user_from_token, get_optional_user, require_role
+from backend.app.audit import write_audit_log
 from backend.app.config import settings
 from backend.app.rate_limit import LIMIT_WRITE_HEAVY, LIMIT_WRITE_LIGHT, apply_limits
 from backend.app.tenant import scoped_query, scope_insert
+from backend.content_engine_service import (
+    redact_exception_detail,
+    sanitize_audit_note,
+    sanitize_persisted_error,
+)
 from backend.models.content_engine import (
     AFFILIATE_STATUS_ACTIVE,
     AffiliateClick,
     AffiliateProgram,
     ContentArticle,
     ContentKeyword,
+    FunnelEvent as _FunnelEvent,
     ProcessedStripeEvent,
     RevenueSnapshot,
 )
-from backend.models.social import ApprovalAuditLog
-from backend.models.user import User
 from backend.models.schemas_content_engine import (
     AffiliateClickList,
     AffiliateClickOut,       # Fix: was missing → NameError in list_affiliate_clicks
@@ -41,7 +46,6 @@ from backend.models.schemas_content_engine import (
     ContentArticleList,
     ContentArticleOut,
     ContentArticlePatch,
-    ContentEngineStats,
     ContentKeywordCreate,
     ContentKeywordList,
     ContentKeywordOut,
@@ -50,9 +54,15 @@ from backend.models.schemas_content_engine import (
     RevenueSnapshotOut,
 )
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/content", tags=["content_engine"])
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 CurrentUser = Annotated[Principal, Depends(get_current_user_from_token)]
+ReaderUser = Annotated[
+    Principal,
+    Depends(require_role("viewer", "editor", "approver")),
+]
 EditorUser = Annotated[Principal, Depends(require_role("editor", "approver"))]
 ApproverUser = Annotated[Principal, Depends(require_role("approver"))]
 
@@ -66,19 +76,22 @@ async def _audit(
     from_status: str | None,
     to_status: str | None,
     actor_email: str | None,
+    tenant_id: str | None,
     review_notes: str | None = None,
+    entity: Any | None = None,
 ) -> None:
     """Spec §2.1: every mutation writes approval_audit_log."""
-    db.add(
-        ApprovalAuditLog(
-            entity_type=entity_type,
-            entity_id=entity_id,
-            action=action,
-            from_status=from_status,
-            to_status=to_status,
-            actor_email=actor_email,
-            review_notes=review_notes,
-        )
+    write_audit_log(
+        db,
+        tenant_id=tenant_id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        action=action,
+        from_status=from_status,
+        to_status=to_status,
+        actor_email=actor_email,
+        review_notes=review_notes,
+        entity=entity,
     )
 
 
@@ -89,7 +102,7 @@ async def _audit(
 async def list_keywords(
     request: Request,
     db: DbSession,
-    current_user: Principal | None = Depends(get_optional_user),
+    current_user: ReaderUser,
     site: str | None = Query(None, pattern="^(site_a|site_b)$"),
     status: str | None = Query(None, pattern="^(pending|processing|completed|failed)$"),
     language: str | None = Query(None, pattern="^(en|th)$"),
@@ -116,6 +129,18 @@ async def create_keyword(request: Request, db: DbSession, payload: ContentKeywor
     row = ContentKeyword(**payload.model_dump())
     scope_insert(user, row)
     db.add(row)
+    await db.flush()
+    await _audit(
+        db,
+        entity_type="keyword",
+        entity_id=str(row.id),
+        action="create",
+        from_status=None,
+        to_status=row.status,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.commit()
     await db.refresh(row)
     return ContentKeywordOut.model_validate(row)
@@ -131,6 +156,19 @@ async def batch_create_keywords(
         scope_insert(user, r)
         rows.append(r)
     db.add_all(rows)
+    await db.flush()
+    for row in rows:
+        await _audit(
+            db,
+            entity_type="keyword",
+            entity_id=str(row.id),
+            action="create",
+            from_status=None,
+            to_status=row.status,
+            actor_email=user.email,
+            tenant_id=user.tenant_id,
+            entity=row,
+        )
     await db.commit()
     for r in rows:
         await db.refresh(r)
@@ -138,8 +176,13 @@ async def batch_create_keywords(
 
 
 @router.get("/keywords/{keyword_id}", response_model=ContentKeywordOut)
-async def get_keyword(keyword_id: UUID, db: DbSession) -> ContentKeywordOut:
-    row = await db.get(ContentKeyword, str(keyword_id))
+async def get_keyword(keyword_id: UUID, db: DbSession, current_user: ReaderUser) -> ContentKeywordOut:
+    query = scoped_query(
+        db,
+        current_user,
+        select(ContentKeyword).where(ContentKeyword.id == str(keyword_id)),
+    )
+    row = (await db.execute(query)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword not found")
     return ContentKeywordOut.model_validate(row)
@@ -147,11 +190,28 @@ async def get_keyword(keyword_id: UUID, db: DbSession) -> ContentKeywordOut:
 
 @router.patch("/keywords/{keyword_id}", response_model=ContentKeywordOut)
 async def patch_keyword(request: Request, keyword_id: UUID, db: DbSession, payload: ContentKeywordPatch, user: EditorUser) -> ContentKeywordOut:
-    row = await db.get(ContentKeyword, str(keyword_id))
+    query = scoped_query(
+        db,
+        user,
+        select(ContentKeyword).where(ContentKeyword.id == str(keyword_id)),
+    )
+    row = (await db.execute(query)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword not found")
+    from_status = row.status
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(row, field, value)
+    await _audit(
+        db,
+        entity_type="keyword",
+        entity_id=str(row.id),
+        action="update",
+        from_status=from_status,
+        to_status=row.status,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.commit()
     await db.refresh(row)
     return ContentKeywordOut.model_validate(row)
@@ -159,9 +219,25 @@ async def patch_keyword(request: Request, keyword_id: UUID, db: DbSession, paylo
 
 @router.delete("/keywords/{keyword_id}", status_code=204)
 async def delete_keyword(request: Request, keyword_id: UUID, db: DbSession, user: ApproverUser) -> None:
-    row = await db.get(ContentKeyword, str(keyword_id))
+    query = scoped_query(
+        db,
+        user,
+        select(ContentKeyword).where(ContentKeyword.id == str(keyword_id)),
+    )
+    row = (await db.execute(query)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Keyword not found")
+    await _audit(
+        db,
+        entity_type="keyword",
+        entity_id=str(row.id),
+        action="delete",
+        from_status=row.status,
+        to_status=None,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.delete(row)
     await db.commit()
 
@@ -206,6 +282,18 @@ async def create_article(request: Request, db: DbSession, payload: ContentArticl
     from backend.app.tenant import scope_insert
     scope_insert(user, row)
     db.add(row)
+    await db.flush()
+    await _audit(
+        db,
+        entity_type="article",
+        entity_id=str(row.id),
+        action="create",
+        from_status=None,
+        to_status=row.status,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.commit()
     await db.refresh(row)
     return ContentArticleOut.model_validate(row)
@@ -235,9 +323,21 @@ async def patch_article(request: Request, article_id: UUID, db: DbSession, paylo
     row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
+    from_status = row.status
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(row, field, value)
     row.last_updated = datetime.now(UTC)
+    await _audit(
+        db,
+        entity_type="article",
+        entity_id=str(row.id),
+        action="update",
+        from_status=from_status,
+        to_status=row.status,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.commit()
     await db.refresh(row)
     return ContentArticleOut.model_validate(row)
@@ -268,11 +368,13 @@ async def approve_article(
     row.status = "approved"
     row.reviewed_by = current_user.email  # Fixed: was hardcoded "system"
     if payload and payload.review_notes:
-        row.review_notes = payload.review_notes
+        row.review_notes = sanitize_audit_note(payload.review_notes)
     await _audit(
         db, entity_type="article", entity_id=str(article_id), action="approve",
         from_status=from_status, to_status="approved",
         actor_email=current_user.email, review_notes=payload.review_notes if payload else None,
+        tenant_id=current_user.tenant_id,
+        entity=row,
     )
     await db.commit()
     await db.refresh(row)
@@ -305,11 +407,13 @@ async def reject_article(
         )
     row.status = "archived"
     row.reviewed_by = current_user.email  # Fixed: was hardcoded "system"
-    row.review_notes = f"Rejected: {payload.review_notes}"
+    row.review_notes = sanitize_audit_note(f"Rejected: {payload.review_notes}")
     await _audit(
         db, entity_type="article", entity_id=str(article_id), action="reject",
         from_status=from_status, to_status="archived",
         actor_email=current_user.email, review_notes=payload.review_notes,
+        tenant_id=current_user.tenant_id,
+        entity=row,
     )
     await db.commit()
     await db.refresh(row)
@@ -336,6 +440,8 @@ async def publish_article(request: Request, article_id: UUID, db: DbSession, cur
     await _audit(
         db, entity_type="article", entity_id=str(article_id), action="publish",
         from_status="approved", to_status="published", actor_email=current_user.email,
+        tenant_id=current_user.tenant_id,
+        entity=row,
     )
     await db.commit()
     await db.refresh(row)
@@ -373,6 +479,18 @@ async def create_affiliate_program(
     row = AffiliateProgram(**payload.model_dump())
     scope_insert(user, row)
     db.add(row)
+    await db.flush()
+    await _audit(
+        db,
+        entity_type="affiliate_program",
+        entity_id=str(row.id),
+        action="create",
+        from_status=None,
+        to_status=row.status,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.commit()
     await db.refresh(row)
     return AffiliateProgramOut.model_validate(row)
@@ -401,8 +519,20 @@ async def patch_affiliate_program(
     row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Affiliate program not found")
+    from_status = row.status
     for field, value in payload.model_dump(exclude_unset=True).items():
         setattr(row, field, value)
+    await _audit(
+        db,
+        entity_type="affiliate_program",
+        entity_id=str(row.id),
+        action="update",
+        from_status=from_status,
+        to_status=row.status,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.commit()
     await db.refresh(row)
     return AffiliateProgramOut.model_validate(row)
@@ -417,6 +547,17 @@ async def delete_affiliate_program(request: Request, program_id: UUID, db: DbSes
     row = (await db.execute(stmt)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Affiliate program not found")
+    await _audit(
+        db,
+        entity_type="affiliate_program",
+        entity_id=str(row.id),
+        action="delete",
+        from_status=row.status,
+        to_status=None,
+        actor_email=user.email,
+        tenant_id=user.tenant_id,
+        entity=row,
+    )
     await db.delete(row)
     await db.commit()
 
@@ -606,7 +747,12 @@ async def schedule_article(request: Request, db: DbSession, req: ScheduleRequest
     reachable; otherwise the timestamp is stored and a beat/worker pass
     (or manual POST /publish) picks it up later — response says which.
     """
-    row = await db.get(ContentArticle, str(req.article_id))
+    query = scoped_query(
+        db,
+        current_user,
+        select(ContentArticle).where(ContentArticle.id == str(req.article_id)),
+    )
+    row = (await db.execute(query)).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Article not found")
     if row.status != "approved":
@@ -623,14 +769,27 @@ async def schedule_article(request: Request, db: DbSession, req: ScheduleRequest
         from backend.tasks.content_engine_tasks import publish_article_task
 
         publish_article_task.apply_async(
-            kwargs={"article_id": str(req.article_id)}, eta=scheduled
+            kwargs={
+                "article_id": str(req.article_id),
+                "tenant_id": current_user.tenant_id,
+            },
+            eta=scheduled,
         )
         dispatched = True
     except Exception as exc:  # noqa: BLE001 — broker down must not lose the schedule
+        error_code = sanitize_persisted_error(exc, default_code="dispatch_failed")
+        logger.warning(
+            "article schedule dispatch failed article_id=%s code=%s detail=%s",
+            req.article_id,
+            error_code,
+            redact_exception_detail(exc),
+        )
         await _audit(
             db, entity_type="article", entity_id=str(req.article_id), action="schedule",
             from_status="approved", to_status=None, actor_email=current_user.email,
-            review_notes=f"eta={scheduled.isoformat()} dispatch_failed={exc}",
+            review_notes=f"eta={scheduled.isoformat()} dispatch_failed={error_code}",
+            tenant_id=current_user.tenant_id,
+            entity=row,
         )
         await db.commit()
         return {"status": "scheduled_stored", "dispatched": False,
@@ -639,6 +798,8 @@ async def schedule_article(request: Request, db: DbSession, req: ScheduleRequest
         db, entity_type="article", entity_id=str(req.article_id), action="schedule",
         from_status="approved", to_status=None, actor_email=current_user.email,
         review_notes=f"eta={scheduled.isoformat()}",
+        tenant_id=current_user.tenant_id,
+        entity=row,
     )
     await db.commit()
     return {"status": "scheduled", "dispatched": dispatched,
@@ -657,22 +818,50 @@ async def trigger_generation(request: Request, db: DbSession, req: GenerateReque
     from backend.tasks.content_engine_tasks import generate_article_task
 
     if req.keyword_id:
-        kw = await db.get(ContentKeyword, str(req.keyword_id))
+        query = scoped_query(
+            db,
+            current_user,
+            select(ContentKeyword).where(ContentKeyword.id == str(req.keyword_id)),
+        )
+        kw = (await db.execute(query)).scalar_one_or_none()
         if kw is None:
             raise HTTPException(status_code=404, detail="Keyword not found")
         kw.status = "pending"  # Fix: was "draft" — let the task own the status transition
         await db.commit()
         try:
-            generate_article_task.delay(keyword_id=str(req.keyword_id))
-            dispatched = True
+            generate_article_task.delay(
+                keyword_id=str(req.keyword_id),
+                tenant_id=current_user.tenant_id,
+            )
         except Exception as exc:  # broker down — don't strand the keyword as pending
+            error_code = sanitize_persisted_error(exc, default_code="dispatch_failed")
+            logger.warning(
+                "keyword generation dispatch failed keyword_id=%s code=%s detail=%s",
+                req.keyword_id,
+                error_code,
+                redact_exception_detail(exc),
+            )
             kw.status = "failed"
             await db.commit()
             await _audit(db, entity_type="keyword", entity_id=str(req.keyword_id), action="generate_dispatch",
                          from_status="pending", to_status="failed", actor_email=current_user.email,
-                         review_notes=f"dispatch_failed={exc}")
+                         review_notes=f"dispatch_failed={error_code}",
+                         tenant_id=current_user.tenant_id, entity=kw)
             await db.commit()
             return {"status": "queued_stored", "dispatched": False, "keyword_id": str(req.keyword_id)}
+        await _audit(
+            db,
+            entity_type="keyword",
+            entity_id=str(kw.id),
+            action="generate_dispatch",
+            from_status="pending",
+            to_status="pending",
+            actor_email=current_user.email,
+            review_notes="dispatch_queued",
+            tenant_id=current_user.tenant_id,
+            entity=kw,
+        )
+        await db.commit()
         return {"status": "queued", "dispatched": True, "keyword_id": str(req.keyword_id)}
 
     # Create ad-hoc keyword if no ID provided
@@ -682,18 +871,42 @@ async def trigger_generation(request: Request, db: DbSession, req: GenerateReque
         language=req.language,
         status="pending",  # Fix: was "draft"
     )
+    scope_insert(current_user, kw)
     db.add(kw)
+    await db.flush()
+    await _audit(
+        db,
+        entity_type="keyword",
+        entity_id=str(kw.id),
+        action="generate_dispatch",
+        from_status=None,
+        to_status="pending",
+        actor_email=current_user.email,
+        review_notes="dispatch_pending",
+        tenant_id=current_user.tenant_id,
+        entity=kw,
+    )
     await db.commit()
     await db.refresh(kw)
     try:
-        generate_article_task.delay(keyword_id=str(kw.id))
-        dispatched = True
+        generate_article_task.delay(
+            keyword_id=str(kw.id),
+            tenant_id=current_user.tenant_id,
+        )
     except Exception as exc:
+        error_code = sanitize_persisted_error(exc, default_code="dispatch_failed")
+        logger.warning(
+            "adhoc keyword generation dispatch failed keyword_id=%s code=%s detail=%s",
+            kw.id,
+            error_code,
+            redact_exception_detail(exc),
+        )
         kw.status = "failed"
         await db.commit()
         await _audit(db, entity_type="keyword", entity_id=str(kw.id), action="generate_dispatch",
                      from_status="pending", to_status="failed", actor_email=current_user.email,
-                     review_notes=f"dispatch_failed={exc}")
+                     review_notes=f"dispatch_failed={error_code}",
+                     tenant_id=current_user.tenant_id, entity=kw)
         await db.commit()
         return {"status": "queued_stored", "dispatched": False, "keyword_id": str(kw.id)}
     return {"status": "queued", "dispatched": True, "keyword_id": str(kw.id)}
@@ -704,21 +917,49 @@ async def trigger_publish(request: Request, db: DbSession, req: PublishRequest, 
     """Queue a publish job for an approved article."""
     from backend.tasks.content_engine_tasks import publish_article_task
 
-    article = await db.get(ContentArticle, str(req.article_id))
+    query = scoped_query(
+        db,
+        current_user,
+        select(ContentArticle).where(ContentArticle.id == str(req.article_id)),
+    )
+    article = (await db.execute(query)).scalar_one_or_none()
     if article is None:
         raise HTTPException(status_code=404, detail="Article not found")
     if article.status not in ("approved", "published"):
         raise HTTPException(status_code=409, detail="Article must be approved or already published")
 
     try:
-        publish_article_task.delay(article_id=str(req.article_id))
-        dispatched = True
+        publish_article_task.delay(
+            article_id=str(req.article_id),
+            tenant_id=current_user.tenant_id,
+        )
     except Exception as exc:
+        error_code = sanitize_persisted_error(exc, default_code="dispatch_failed")
+        logger.warning(
+            "article publish dispatch failed article_id=%s code=%s detail=%s",
+            req.article_id,
+            error_code,
+            redact_exception_detail(exc),
+        )
         await _audit(db, entity_type="article", entity_id=str(req.article_id), action="publish_dispatch",
                      from_status=article.status, to_status=None, actor_email=current_user.email,
-                     review_notes=f"dispatch_failed={exc}")
+                     review_notes=f"dispatch_failed={error_code}",
+                     tenant_id=current_user.tenant_id, entity=article)
         await db.commit()
         return {"status": "queued_stored", "dispatched": False, "article_id": str(req.article_id)}
+    await _audit(
+        db,
+        entity_type="article",
+        entity_id=str(article.id),
+        action="publish_dispatch",
+        from_status=article.status,
+        to_status=None,
+        actor_email=current_user.email,
+        review_notes="dispatch_queued",
+        tenant_id=current_user.tenant_id,
+        entity=article,
+    )
+    await db.commit()
     return {"status": "queued", "dispatched": True, "article_id": str(req.article_id)}
 
 
@@ -743,8 +984,6 @@ apply_limits(
 # =============================================================================
 # Funnel ingestion (Task 4 of monetization v1 plan)
 # =============================================================================
-from backend.models.content_engine import FunnelEvent as _FunnelEvent  # local alias to avoid shadow
-
 funnel_router = APIRouter(prefix="/funnel", tags=["funnel"])
 
 
@@ -786,10 +1025,6 @@ async def post_funnel_event(
 
 
 # --- Stripe webhook (Task 5 of monetization v1 plan) -------------------------
-import stripe as _stripe
-from fastapi import Header as _Header
-
-
 @funnel_router.post("/stripe-webhook")
 async def post_stripe_webhook(
     request: Request,
@@ -866,12 +1101,6 @@ async def post_stripe_webhook(
 # =============================================================================
 # Affiliate link cloaker: GET /go/<slug> (Task 6 of monetization v1 plan)
 # =============================================================================
-import re as _re
-
-from fastapi.responses import RedirectResponse
-
-from backend.models.content_engine import AffiliateClick
-
 go_router = APIRouter(tags=["affiliate"])
 
 # Slug regex: prevents open-redirect via weird slugs.

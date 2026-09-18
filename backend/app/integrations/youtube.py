@@ -25,16 +25,30 @@ import httpx
 
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 UPLOAD_BASE = "https://www.googleapis.com/upload/youtube/v3/videos"
+VIDEOS_BASE = "https://www.googleapis.com/youtube/v3/videos"
 
 # Safety rails
 MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB hard cap on remote fetch
 CHUNK_SIZE = 8 * 1024 * 1024  # 8 MiB per PUT (multiple of 256 KiB per YT docs)
 
 
+
+def _safe_privacy(value: str) -> str:
+    privacy = value.strip().lower()
+    if privacy not in {"private", "unlisted", "public"}:
+        raise ValueError(f"unsupported YouTube privacy status: {value!r}")
+    from backend.app.config import get_settings
+
+    if get_settings().pilot_mode and privacy != "private":
+        raise RuntimeError("PILOT_MODE refuses non-private YouTube uploads")
+    return privacy
+
+
 class YouTubeClient:
     def __init__(self, client_id: str = "", client_secret: str = "", refresh_token: str = "") -> None:
-        from backend.app.config import settings
+        from backend.app.config import get_settings
 
+        settings = get_settings()
         self.client_id = client_id or settings.youtube_client_id
         self.client_secret = client_secret or settings.youtube_client_secret
         self.refresh_token = refresh_token or settings.youtube_refresh_token
@@ -101,9 +115,12 @@ class YouTubeClient:
         description: str = "",
         privacy_status: str | None = None,
     ) -> dict[str, Any]:
-        from backend.app.config import settings
+        from backend.app.config import get_settings
 
-        privacy = privacy_status or settings.youtube_privacy_status
+        settings = get_settings()
+        if settings.pilot_mode:
+            raise RuntimeError("pilot uploads must use an allowlisted local asset, not a URL")
+        privacy = _safe_privacy(privacy_status or settings.youtube_privacy_status)
         tmp = await self.download_to_temp(video_url)
         try:
             return await self.upload_file(tmp, title=title, description=description, privacy_status=privacy)
@@ -118,9 +135,17 @@ class YouTubeClient:
         privacy_status: str | None = None,
     ) -> dict[str, Any]:
         """Resumable upload of a local file: init session, then chunked PUTs."""
-        from backend.app.config import settings
+        from backend.app.config import get_settings
 
-        privacy = privacy_status or settings.youtube_privacy_status
+        settings = get_settings()
+        privacy = _safe_privacy(privacy_status or settings.youtube_privacy_status)
+        if settings.pilot_mode:
+            from backend.app.pilot import allowed_asset_path, pilot_description, pilot_title
+
+            path = allowed_asset_path(path)
+            privacy = "private"
+            title = pilot_title(title)
+            description = pilot_description(description)
         token = await self._access_token()
         meta = {
             "snippet": {
@@ -180,3 +205,21 @@ class YouTubeClient:
                         f"YouTube upload failed ({put.status_code}): {put.text[:200]}"
                     )
         raise RuntimeError("YouTube upload ended without final response")
+
+
+    async def delete_video(self, video_id: str) -> bool:
+        """Delete one video for retention cleanup; 404 is already-cleaned success."""
+        if not video_id:
+            raise ValueError("video_id is required")
+        token = await self._access_token()
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.delete(
+                VIDEOS_BASE,
+                params={"id": video_id},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        if response.status_code in (200, 204, 404):
+            return True
+        raise RuntimeError(
+            f"YouTube delete failed ({response.status_code}): {response.text[:200]}"
+        )

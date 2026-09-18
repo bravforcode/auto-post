@@ -23,6 +23,10 @@ pin the "loud on degraded" contract.
 import logging
 import os
 import sys
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
 
 
 def test_redis_down_at_startup_logs_loud(monkeypatch, caplog):
@@ -87,3 +91,57 @@ def test_multi_worker_with_memory_storage_warns(monkeypatch, caplog):
         or "worker" in log_text.lower()
         or "per-process" in log_text.lower()
     ), f"no multi-worker warning logged; got: {log_text!r}"
+
+
+def test_production_without_explicit_redis_refuses_api_boot(monkeypatch):
+    """Production must not silently fall back to per-process revocation data."""
+    from backend.app import config as cfg
+    from backend.main import app
+
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    cfg.reset_settings(
+        env="production",
+        jwt_secret="test-production-jwt-secret-32-bytes-minimum!!",
+        tenant_mode="single",
+        cors_origins="https://pilot.example.test",
+    )
+
+    with pytest.raises(RuntimeError, match="requires an explicit REDIS_URL"):
+        with TestClient(app):
+            pass
+
+
+def test_staging_without_explicit_redis_refuses_rate_limit_storage(monkeypatch):
+    from backend.app import config as cfg
+    from backend.app import rate_limit
+
+    for key in ("RATE_LIMIT_STORAGE_URI", "REDIS_URL", "CELERY_BROKER_URL"):
+        monkeypatch.delenv(key, raising=False)
+    cfg.reset_settings(env="staging", redis_url="")
+
+    with pytest.raises(RuntimeError, match="ENV=staging requires an explicit Redis"):
+        rate_limit._resolve_storage_uri()
+
+
+def test_rate_limit_ignores_spoofed_client_header_from_untrusted_peer(monkeypatch):
+    from backend.app import rate_limit
+
+    monkeypatch.setenv("TRUSTED_PROXY_NETWORKS", "172.30.0.0/24")
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="203.0.113.10"),
+        headers={"x-auto-post-client-ip": "198.51.100.20"},
+    )
+
+    assert rate_limit._client_address(request) == "203.0.113.10"
+
+
+def test_rate_limit_uses_caddy_client_header_from_trusted_peer(monkeypatch):
+    from backend.app import rate_limit
+
+    monkeypatch.setenv("TRUSTED_PROXY_NETWORKS", "172.30.0.0/24")
+    request = SimpleNamespace(
+        client=SimpleNamespace(host="172.30.0.5"),
+        headers={"x-auto-post-client-ip": "198.51.100.20"},
+    )
+
+    assert rate_limit._client_address(request) == "198.51.100.20"

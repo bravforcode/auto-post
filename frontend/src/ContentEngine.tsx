@@ -10,7 +10,7 @@
  * Suspense fallback shows a small skeleton so the tab area doesn't
  * jump while the chunk streams. */
 import { lazy, Suspense, useState } from 'react'
-import { FileText, Film, LogOut, ShieldCheck, Video } from 'lucide-react'
+import { FileText, Film, LogOut, ScanSearch, ShieldCheck, Video } from 'lucide-react'
 import { useAuth } from './auth'
 import { useI18n, type Locale } from './i18n'
 import { ThemeToggle } from './theme'
@@ -21,6 +21,7 @@ import ArticlesTab from './tabs/ArticlesTab'
 // the initial bundle only carries Articles + the shell.
 const SocialTab = lazy(() => import('./tabs/SocialTab'))
 const ReelsTab = lazy(() => import('./tabs/ReelsTab'))
+const VideoAnalysisTab = lazy(() => import('./tabs/VideoAnalysisTab'))
 
 const ROLES: Role[] = ['viewer', 'editor', 'approver']
 const LOCALES: Locale[] = ['en', 'th']
@@ -119,7 +120,7 @@ function AuthBar() {
   )
 }
 
-type TabKey = 'articles' | 'social' | 'reels'
+type TabKey = 'articles' | 'social' | 'reels' | 'video-analysis'
 
 export default function ContentEngine() {
   const { t } = useI18n()
@@ -129,6 +130,7 @@ export default function ContentEngine() {
     { key: 'articles', label: t('tab.articles'), icon: FileText },
     { key: 'social', label: t('tab.social'), icon: Video },
     { key: 'reels', label: t('tab.reels'), icon: Film },
+    { key: 'video-analysis', label: 'Video analysis', icon: ScanSearch },
   ]
 
   return (
@@ -172,6 +174,18 @@ export default function ContentEngine() {
             <Icon size={14} /> {label}
           </button>
         ))}
+      </div>
+      <div
+        role="tabpanel"
+        id="tabpanel-video-analysis"
+        aria-labelledby="tab-video-analysis"
+        hidden={tab !== 'video-analysis'}
+      >
+        {tab === 'video-analysis' && (
+          <Suspense fallback={<TabSkeleton label="Video analysis" />}>
+            <VideoAnalysisTab />
+          </Suspense>
+        )}
       </div>
 
       <div

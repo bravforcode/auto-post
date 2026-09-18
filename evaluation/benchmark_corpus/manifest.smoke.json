@@ -1,0 +1,26 @@
+{
+  "schema_version": "1",
+  "description": "Redacted text-only evaluator smoke corpus; not a production accuracy benchmark.",
+  "entries": [
+    {
+      "id": "smoke-th-001",
+      "language": "th",
+      "slice": "thai_numeric_overlay",
+      "ground_truth": {
+        "transcript": "สวัสดี ราคา 50%",
+        "ocr": "ราคา 50%",
+        "critical_tokens": ["ราคา", "50%"]
+      }
+    },
+    {
+      "id": "smoke-en-001",
+      "language": "en",
+      "slice": "english_caption",
+      "ground_truth": {
+        "transcript": "A short public example",
+        "ocr": "public example",
+        "critical_tokens": ["public"]
+      }
+    }
+  ]
+}

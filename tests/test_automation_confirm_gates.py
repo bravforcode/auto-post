@@ -180,3 +180,80 @@ def test_youtube_pipeline_publish_with_yes_skips_refusal():
     assert "refused: --publish requires --yes" not in combined, (
         f"--yes must skip the refusal branch, got: {combined!r}"
     )
+
+
+def test_meta_poster_post_refuses_without_explicit_live_confirmation(monkeypatch, capsys):
+    """A text post is a live side effect too; omitting --live must fail closed."""
+    from automation import meta_poster
+
+    monkeypatch.delenv("META_POSTER_CONFIRM_LIVE", raising=False)
+    called = {"n": 0}
+
+    def _bomb(*args, **kwargs):
+        called["n"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(meta_poster, "post_to_page", _bomb)
+    monkeypatch.setattr("sys.argv", ["meta_poster.py", "--post", "hello"])
+
+    rc = meta_poster.main()
+    output = capsys.readouterr()
+    combined = (output.out + output.err).lower()
+    assert rc == 2
+    assert "refused" in combined and ("--live" in combined or "--yes" in combined)
+    assert called["n"] == 0
+
+
+def test_meta_poster_post_dry_run_never_calls_meta(monkeypatch, capsys):
+    """The orchestrator's default post path must be an observable preview."""
+    from automation import meta_poster
+
+    called = {"n": 0}
+
+    def _bomb(*args, **kwargs):
+        called["n"] += 1
+        return {"ok": True}
+
+    monkeypatch.setattr(meta_poster, "post_to_page", _bomb)
+    monkeypatch.setattr("sys.argv", ["meta_poster.py", "--post", "hello", "--dry-run"])
+
+    assert meta_poster.main() == 0
+    output = capsys.readouterr()
+    assert "dry-run" in (output.out + output.err).lower()
+    assert called["n"] == 0
+
+
+def test_run_daily_cli_helpers_default_to_dry_run(monkeypatch):
+    """Cron helpers must not inherit live behavior from a credentialed shell."""
+    from automation import run_daily
+
+    monkeypatch.delenv("RUN_DAILY_CONFIRM_LIVE", raising=False)
+    commands = []
+
+    def _fake_call(command):
+        commands.append(command)
+        return 0, "ok"
+
+    monkeypatch.setattr(run_daily, "_subprocess_call", _fake_call)
+    assert run_daily._cli_post("hello") == 0
+    assert run_daily._cli_ads() == 0
+    assert "--dry-run" in commands[0]
+    assert "--dry-run" not in commands[1]
+    assert commands[1][-1] == "--ads"
+
+
+def test_run_daily_cli_helpers_need_explicit_live_confirmation(monkeypatch):
+    from automation import run_daily
+
+    monkeypatch.setenv("RUN_DAILY_CONFIRM_LIVE", "1")
+    commands = []
+    monkeypatch.setattr(
+        run_daily,
+        "_subprocess_call",
+        lambda command: (commands.append(command) or (0, "ok")),
+    )
+
+    assert run_daily._cli_post("hello") == 0
+    assert run_daily._cli_ads() == 0
+    assert commands[0][-2:] == ["--live", "--yes"]
+    assert commands[1][-2:] == ["--live", "--yes"]

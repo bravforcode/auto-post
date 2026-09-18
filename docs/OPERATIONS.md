@@ -1,239 +1,149 @@
-# OPERATIONS — กดปุ่มเดียวจบ (Auto-Post)
+# Operations handoff — Auto-Post
 
-> **Status: PRODUCTION-READY** (3 plans merged into master, 207/207 new tests pass, 32/32 modules importable, 24/24 frontend pass, 0 build errors)
-> เป้าหมาย: $1 แรกภายใน 24 ชม. หลังกรอก secrets
+> สถานะเอกสาร: engineering handoff สำหรับ controlled validation
+>
+> เอกสารนี้ไม่ใช่หลักฐานว่า deploy สำเร็จ, provider ทำงานสำเร็จ, มีรายได้,
+> หรือมีการตรวจ billing แล้ว การยิงโพสต์, โฆษณา, payment, upload และการ
+> migrate production ต้องมีผู้ปฏิบัติงานอนุมัติแยกต่างหาก
 
-## 0. สถานะระบบ (verify ทันที)
+## Source of truth
 
-```bash
-# ตรวจ deploy ปัจจุบัน
-curl https://auto-post-th.fly.dev/healthz
-# → {"ok":true,"env":"production","auth":"jwt","database":"sqlite+aiosqlite:////data/auto_post.db"}
+- [DEPLOY.md](DEPLOY.md) — PostgreSQL/Redis/Caddy deployment ที่ควบคุมขอบเขต
+- [RUNBOOK.md](RUNBOOK.md) — incident และ local development runbook
+- [RUNBOOK_social_publish.md](RUNBOOK_social_publish.md) — provider dispatch และ replay
+- [RUNBOOK_YOUTUBE_PRIVATE_PILOT.md](RUNBOOK_YOUTUBE_PRIVATE_PILOT.md) — YouTube private pilot
+- [VIDEO_ANALYSIS.md](VIDEO_ANALYSIS.md) — public-only worker, consent, coverage, readiness
+- [MIGRATIONS.md](MIGRATIONS.md) — Alembic chain และ migration verification
 
-# ตรวจ repo
-git -C C:\auto-post log --oneline -5
-# → 292a0ea chore: ignore runtime artifacts ...
-# → aff099e Merge feature/conversion-funnel
-# → 92bec24 Merge feature/multipost
-# → 64a1982 Merge feature/ai-content-engine
-# → bef8b02 docs: conversion funnel operator runbook
+## 1. ตรวจสถานะโดยไม่ยิง provider
 
-# ตรวจ test (523 pass / 13 pre-existing fail)
-cd C:\auto-post && .\venv\Scripts\python.exe -m pytest -q --tb=no
-```
-
-## 1. Secrets ที่ต้องตั้ง (4 กลุ่ม — เลือกทีละกลุ่ม)
-
-ตั้งทั้งหมดผ่าน Fly.io (ใช้ `flyctl secrets set -a auto-post-th`):
-
-### Group A: AI Content (Plan 1) — ต้องมีเพื่อ generate
-
-| Key | Where | Free tier? |
-|---|---|---|
-| `GROQ_API_KEY` | https://console.groq.com/keys | ✅ (14,400 req/day) |
-| `GEMINI_API_KEY` | https://aistudio.google.com/apikey | ✅ (60 req/min) |
-| `PEXELS_API_KEY` | https://www.pexels.com/api/ | ✅ (200 req/hr, 20k/month) |
-| `GOOGLE_APPLICATION_CREDENTIALS_JSON` | https://console.cloud.google.com/iam-admin/serviceaccounts (TTS) | ✅ (1M chars/month Standard) |
-| `GOOGLE_TTS_VOICE` | (optional) default: `th-TH-Standard-A` | — |
-
-**หากไม่ตั้ง**: ระบบ fallback เป็น template (ยังโพสต์ได้ แต่เป็นข้อความสำเร็จรูป)
-
-### Group B: Multi-Platform (Plan 2) — ต้องมีเพื่อโพสต์
-
-| Key | Where | Cost |
-|---|---|---|
-| `META_PAGE_TOKEN`+`META_PAGE_ID` | https://developers.facebook.com/apps/ → Page Token + Page ID | free (page) |
-| `IG_USER_ID` | Graph API → me/accounts → instagram_business_account.id | free |
-| `TIKTOK_ACCESS_TOKEN`+`TIKTOK_OPEN_ID` | https://developers.tiktok.com/apps/ → Content Posting API | free (SELF_ONLY ≤5/day) |
-| `X_API_KEY`+`X_API_SECRET`+`X_ACCESS_TOKEN`+`X_ACCESS_SECRET` | https://developer.x.com/en/portal | **$100/mo Basic (pay-per-use)** |
-| `LINKEDIN_ACCESS_TOKEN`+`LINKEDIN_AUTHOR_URN` | https://www.linkedin.com/developers/tools/oauth | free |
-| `THREADS_ACCESS_TOKEN`+`THREADS_USER_ID` | https://developers.facebook.com/apps/ → Threads API | free |
-| `PINTEREST_ACCESS_TOKEN`+`PINTEREST_BOARD_ID` | https://developers.pinterest.com/apps/ | free |
-
-**หากไม่ตั้ง**: orchestrator ข้าม platform นั้น (โพสต์ platform อื่นต่อ)
-
-### Group C: Payments (Plan 3) — ต้องมีเพื่อรับเงิน
-
-| Key | Where |
-|---|---|
-| `STRIPE_SECRET_KEY`+`STRIPE_WEBHOOK_SECRET` | https://dashboard.stripe.com/apikeys + https://dashboard.stripe.com/webhooks |
-| `STRIPE_PRICE_ID` | https://dashboard.stripe.com/products → create product → price ID |
-| `STRIPE_PUBLISHABLE_KEY` | (frontend) |
-| `OMISE_PUBLIC_KEY`+`OMISE_SECRET_KEY` | https://dashboard.omise.co/v3/keys (Thai payments) |
-
-**Webhook URL ที่จะตั้งใน Stripe Dashboard**:
-```
-https://auto-post-th.fly.dev/api/v1/payments/webhook/stripe
-```
-
-### Group D: Affiliate Programs (Plan 3) — ต้องมีเพื่อหาเงิน passive
-
-รัน seed ก่อน (ใส่ ID จริงแทน placeholder):
-```bash
-cd C:\auto-post
-.\venv\Scripts\python.exe scripts\seed_affiliate_programs.py
-# แก้ไขใน DB ทีหลัง: ตั้ง program_id/affiliate_id จริงจากแต่ละ platform
-```
-
-**10 programs ที่ seed ไว้** (แก้ ID จริงทีหลัง):
-1. **Shopee TH** — https://affiliate.shopee.co.th/ (20-50% commission)
-2. **Lazada TH** — https://affiliate.lazada.co.th/ (3-12% commission)
-3. **Kit (ConvertKit)** — https://kit.com/affiliates ($20-90/signup, recurring)
-4. **Jasper AI** — https://jasper.ai/affiliates (30% recurring)
-5. **ElevenLabs** — https://elevenlabs.io/affiliate (22-33% recurring)
-6. **AWeber** — https://www.aweber.com/affiliates.htm (30% recurring)
-7. **GetResponse** — https://www.getresponse.com/affiliates (33% recurring)
-8. **ConvertKit** — (alias of #3 — pick one)
-9. **Mochi.host** — https://mochi.host/ (10% recurring)
-10. **Awin (network)** — https://www.awin.com/ (network, varies)
-
-**Apply ใช้เวลา 1-3 วัน** (อนุมัติอัตโนมัติ). เริ่ม apply วันนี้.
-
-### Group E: Analytics (Plan 3) — optional
-
-| Key | Where |
-|---|---|
-| `PLAUSIBLE_URL` (e.g. `https://plausible.io`) | https://plausible.io/ (self-host หรือ paid SaaS $9/mo) |
-
-**ถ้าไม่ตั้ง**: analytics no-op (ไม่ error)
-
-## 2. Deploy (one command)
+รันจาก `C:\auto-post`:
 
 ```powershell
-# ติดตั้ง flyctl: iwr https://fly.io/install.ps1 -useb | iex
-# Login: flyctl auth login
-
-# ตั้ง secrets ทั้งหมด
-flyctl secrets set `
-    GROQ_API_KEY="gsk_..." `
-    GEMINI_API_KEY="AIza..." `
-    PEXELS_API_KEY="..." `
-    GOOGLE_APPLICATION_CREDENTIALS_JSON="$(Get-Content service-account.json -Raw)" `
-    META_PAGE_TOKEN="EAA..." `
-    META_PAGE_ID="1234567890" `
-    IG_USER_ID="17841234567890123" `
-    TIKTOK_ACCESS_TOKEN="tt-..." `
-    TIKTOK_OPEN_ID="u-..." `
-    X_API_KEY="..." X_API_SECRET="..." X_ACCESS_TOKEN="..." X_ACCESS_SECRET="..." `
-    LINKEDIN_ACCESS_TOKEN="AQ..." LINKEDIN_AUTHOR_URN="urn:li:person:..." `
-    THREADS_ACCESS_TOKEN="..." THREADS_USER_ID="..." `
-    PINTEREST_ACCESS_TOKEN="..." PINTEREST_BOARD_ID="..." `
-    STRIPE_SECRET_KEY="sk_live_..." STRIPE_WEBHOOK_SECRET="whsec_..." `
-    STRIPE_PRICE_ID="price_..." STRIPE_PUBLISHABLE_KEY="pk_live_..." `
-    OMISE_PUBLIC_KEY="pkey_..." OMISE_SECRET_KEY="skey_..." `
-    PLAUSIBLE_URL="https://plausible.io" `
-    -a auto-post-th
-
-# Deploy
-flyctl deploy --remote-only -a auto-post-th
-
-# ตรวจ
-flyctl status -a auto-post-th
-curl https://auto-post-th.fly.dev/healthz
+.\venv\Scripts\python.exe scripts\doctor.py --safe --json
+.\venv\Scripts\python.exe scripts\validate_contract.py
+.\venv\Scripts\python.exe -m alembic heads
 ```
 
-## 3. เริ่มหาเงิน (24-ชม. แผน)
-
-### Hour 0-2: Verify
-```powershell
-# 1. Test AI generation (Plan 1)
-Invoke-RestMethod -Uri "https://auto-post-th.fly.dev/api/v1/content/generate" `
-    -Headers @{Authorization="Bearer $token"} `
-    -Method POST -ContentType "application/json" `
-    -Body '{"topic":"test","locale":"th-TH","platforms":["youtube"]}'
-
-# 2. Test multi-platform (Plan 2)
-Invoke-RestMethod -Uri "https://auto-post-th.fly.dev/api/v1/social/posts" `
-    -Headers @{Authorization="Bearer $token"} `
-    -Method POST -ContentType "application/json" `
-    -Body '{"content":"Test post","platforms":["facebook"]}'
-
-# 3. Test landing + A/B (Plan 3)
-Invoke-RestMethod -Uri "https://auto-post-th.fly.dev/?variant=A&utm_source=test"
-```
-
-### Hour 2-6: First post
-- เปิด frontend `https://auto-post-th.fly.dev/`
-- Approve content → publish → เช็ค analytics
-
-### Hour 6-24: Wait + monitor
-- Daily cron (`daily-pipeline.yml`) โพสต์ทุกวัน 09:00 ICT
-- Multi-batch (`multi-batch.yml`) โพสต์ 3 รอบ/วัน (08:00, 14:00, 20:00)
-- GitHub Actions logs: https://github.com/bravforcode/auto-post/actions
-
-## 4. Money flow (ทุก channel)
-
-```
-Content (free) → Auto-post (free) → Landing (free) → Affiliate link → $$$
-
-Channel breakdown:
-- YouTube Shorts: $0.03-0.10/1k views (RPM)
-- TikTok: $0.50-1.00/1k views (Creator Fund)
-- Affiliate (Shopee/Lazada): 5-50% per sale
-- SaaS affiliate (Jasper/Kit): 30% recurring monthly
-- Stripe product: 100% markup
-```
-
-**Realistic วันแรก**: 50-200 views = $0.05-$0.30
-**Realistic เดือนแรก** (100 posts × 500 views avg): $30-150
-
-## 5. Compliance (ห้ามลืม)
-
-### PDPA (Thailand)
-- ✅ `THAI_DISCLOSURE` = "โฆษณา / ได้รับการสนับสนุน" (auto-injected ในโพสต์ทุก affiliate)
-- ✅ `consent_text` ใน landing form (Plan 3)
-- ✅ `/api/v1/compliance/export?user_id=X` (data export)
-- ✅ `/api/v1/compliance/anonymize?user_id=X` (right to be forgotten)
-- ⏳ **TODO: เขียน privacy policy ภาษาไทย** (operator)
-- ⏳ **TODO: เขียน privacy policy English** (operator)
-
-### FTC
-- ✅ Disclosure (FTC + Thai) auto-injected
-
-## 6. Secret rotation (ทำตอนนี้ — exposed ใน log)
-
-⚠️ ในแชทก่อนหน้ามีการ expose:
-- `sk_live_...` (Stripe) — **rotate ทันที**
-- `whsec_...` (Stripe webhook) — **rotate ทันที**
-- `fm2_...` (Fly.io API token) — **rotate ทันที**
-- `fkey_...` / `META_PAGE_TOKEN` — **rotate ทันที**
+ถ้า API ทำงานอยู่ ให้ตรวจเพิ่ม:
 
 ```powershell
-# Rotate
-stripe dashboard → Developers → API keys → Roll
-flyctl tokens revoke <old-token>
-flyctl auth logout && flyctl auth login  # new token
+Invoke-WebRequest http://127.0.0.1:8000/healthz
+Invoke-WebRequest http://127.0.0.1:8000/readyz
+Invoke-WebRequest http://127.0.0.1:8000/metrics
 ```
 
-## 7. เอกสารอ้างอิง
+`doctor.py`, `/readyz` และ `/metrics` แสดงเฉพาะสถานะ/หมวดหมู่ที่ปลอดภัย ไม่
+แสดง token, password, DSN, provider response หรือเนื้อหาวิดีโอ ถ้าไม่มี worker
+ใน development ให้ถือว่าเป็น `skipped`; ใน staging/production จะเป็น readiness
+failure จนกว่าจะตั้ง URL HTTPS และ token ครบ
 
-- `docs/RUNBOOK_ai_content.md` — Plan 1 detailed
-- `docs/RUNBOOK_social_publish.md` — Plan 2 detailed
-- `docs/RUNBOOK_conversion_funnel.md` — Plan 3 detailed
-- `docs/research/2026-08-31-multipost-research.md` — Platform research
-- `AGENTS.md` — Project conventions
-- `.github/workflows/daily-pipeline.yml` — Cron schedule
-- `https://auto-post-th.fly.dev/docs` — API docs (FastAPI auto)
+`--safe` เป็น alias ที่อ่านง่ายสำหรับโหมดไม่ยิง network และเป็นค่าเริ่มต้นอยู่แล้ว
+หากต้องการ probe worker จริงต้องใช้ `--probe-worker` แยกต่างหาก; ห้ามใช้สอง flag
+พร้อมกัน
 
-## 8. Troubleshooting (เร็ว ๆ)
+## 2. Video analysis: กติกาที่ห้ามข้าม
 
-| ปัญหา | ตรวจ |
-|---|---|
-| Deploy fail | `flyctl logs -a auto-post-th` |
-| Health 500 | ดู logs + เช็ค DATABASE_URL + JWT_SECRET |
-| Post ไม่ออก | เช็ค token แต่ละ platform (Plan 2) |
-| ไม่มี $$ | เช็ค Stripe webhook + Omise + affiliate links |
-| 13 test fail | **ไม่ต้องแก้** — pre-existing, ไม่กระทบ prod |
-| Build error | `cd frontend && bun install && bun run build` |
+ระบบอ่านเฉพาะ public source และ worker แยกจาก API/Celery:
 
----
+- `allow_cloud_media=false` เป็นค่าเริ่มต้น และ raw media cloud upload ต้อง
+  opt-in ต่อ job
+- `allow_transcript_egress` เป็น consent แยกจาก raw media และต้องใช้ร่วมกับ
+  `redact_pii=true`
+- ทุก field/claim ที่อ้าง evidence ต้องชี้ไปยัง evidence ID ที่มีอยู่จริง
+- frame decode, OCR, transcript และ vision มี coverage แยกกัน; partial หรือ
+  unknown status ห้ามถูกเลื่อนเป็น completed
+- viewer จะเห็น summary/detail ที่ redact แล้ว; การ review ต้องใช้ role ที่
+  เหมาะสมและยังต้องกด analysis approval แยกจาก editorial approval
 
-**TL;DR**:
-1. Apply affiliate programs (เริ่มวันนี้, ใช้เวลา 1-3 วัน)
-2. กรอก secrets (1-2 ชม.)
-3. `flyctl deploy`
-4. รอ cron ทำงาน
-5. $$$
+การสร้าง draft จากผลวิเคราะห์ไม่เท่ากับอนุมัติให้ publish ระบบตรวจซ้ำทั้ง API
+และ task layer ว่า result hash, evidence readiness, cleanup, analysis review
+และ editorial approval ยังตรงกันก่อน dispatch ถ้าได้ `409` ให้แก้ blocker หรือ
+review ตามขั้นตอน ห้ามเรียก task ตรงเพื่อหลบ gate
 
-**เป้าหมายที่ทำได้จริง**: $50-200/เดือน ภายใน 30 วัน (ถ้า content quality ดี)
-**เป้าหมายที่ทะเยอทะยาน**: $500-1000/เดือน ภายใน 90 วัน (ถ้า scale ได้)
+## 3. Publish outbox และ replay
+
+ทุก entity/provider มี `PublishAttempt` เดียวตาม stable idempotency key และมี
+สถานะ:
+
+```text
+dispatching → running → succeeded | partial | failed | manual_required
+```
+
+attempt ที่ `running` มี lease 15 นาที และ Celery beat เรียก stale-attempt
+reconciler ทุก 5 นาที เมื่อ provider คืน external ID แล้วเกิด error ภายหลังให้
+เก็บเป็น `partial`; replay ต้องข้าม provider ที่มี ID แล้ว การไม่มี provider
+receipt ให้เป็น `manual_required` ไม่ใช่ความสำเร็จปลอม
+
+เมื่อ publish ค้าง ให้ตรวจตามลำดับ:
+
+```powershell
+.\venv\Scripts\python.exe scripts\doctor.py --safe --json
+Invoke-WebRequest http://127.0.0.1:8000/readyz
+Invoke-WebRequest http://127.0.0.1:8000/metrics
+```
+
+อย่าประกาศว่า provider ไม่มี side effect เพียงเพราะ process ของเราตาย หากไม่มี
+external ID ให้ operator ตรวจใน provider ก่อน replay
+
+## 4. Automation และ live confirmation
+
+คำสั่ง live-capable ต้องเริ่มจาก preview:
+
+```powershell
+python automation\meta_poster.py --post "preview" --dry-run
+python automation\meta_poster.py --ads --dry-run
+python automation\clip_poster.py
+python automation\youtube_pipeline.py --enqueue
+python automation\run_daily.py
+```
+
+การยิงจริงต้องระบุ flag และ confirmation ของคำสั่งนั้นเอง เช่น `--live --yes`
+หรือ environment confirmation ที่ตรงกัน คำสั่ง daily ไม่ส่ง ad/post จริงโดย
+ปริยาย และ Meta daily budget ต้องไม่เกิน `META_DAILY_BUDGET_MAX` ก่อน request
+แรก ค่า `PILOT_MODE` และ YouTube private/allowlist policy ยังคงเป็น fail-closed
+
+ชุด test ทั้งหมดไม่ทำ live post, ad spend, payment, public upload หรือ cloud raw
+media upload
+
+## 5. Migration และ deployment
+
+Alembic revision chain ใช้ PostgreSQL/pgvector สำหรับ deployment; SQLite ใช้ได้
+เฉพาะ test fixture และ local private-pilot bootstrap (`scripts/init_schema_sqlite.py`)
+อย่าใช้ SQLite เป็นหลักฐานว่า PostgreSQL DDL ผ่าน
+
+Production/staging procedure:
+
+1. ใช้ CI-passing tag และ backup ที่ตรวจ restore ได้
+2. ตั้ง secret ผ่าน secret file/secret manager; ห้ามใส่ค่าใน `.env.production`
+3. ให้ migrate service รัน `alembic upgrade head` บน PostgreSQL
+4. ตรวจ `/readyz`, worker HTTPS/token, backup และ cleanup ก่อนเปิด scheduler
+5. เปิด live pilot ทีละรอบโดยผู้เฝ้าดู และหยุด scheduler ได้ทันทีเมื่อพบความผิดปกติ
+
+ดูขั้นตอนเต็มใน [DEPLOY.md](DEPLOY.md) และอย่ารัน deployment จาก dirty working
+tree นี้โดยอัตโนมัติ
+
+## 6. Secret/privacy hygiene
+
+- ไม่อ่านหรือพิมพ์ค่าจาก `.env`, secret files, OAuth refresh tokens หรือ webhook
+  secrets เพื่อทำ diagnostics
+- child process ได้รับ environment แบบ allowlist; browser/yt-dlp/FFmpeg/agy ไม่
+  ควร inherit credential ที่ไม่เกี่ยวข้อง
+- transcript egress เป็น text-only และต้องมี explicit consent; raw media consent
+  ไม่ได้แปลว่าอนุญาต transcript egress
+- cleanup ที่ไม่ยืนยันต้องเป็น blocker/alert และห้ามเรียกผลว่า deleted
+- ผล benchmark เป็น local accuracy/latency evidence ไม่ใช่ข้ออ้างเรื่อง provider
+  billing หรือ subscription
+
+## 7. Known unverified paths
+
+สิ่งต่อไปนี้ต้องตรวจแยกด้วย credential และสภาพแวดล้อมที่ผู้ใช้ควบคุมก่อน claim:
+
+- live Meta, Instagram, TikTok, YouTube, R2, payment และ webhook delivery
+- PostgreSQL migration บน database จริงที่ได้รับอนุมัติ
+- worker production readiness และ model/provider quota ภายนอก
+- ความแม่นยำ production ของ ASR/OCR/VLM/diarization และ billing attribution
+- รายได้, conversion, reach, quota หรือ cost savings ใด ๆ
+
+หลักฐานที่มีใน repository คือ contract/unit/integration tests และ bounded local
+worker checks เท่านั้น จึงควรรายงานผลตามคำสั่งและ exit code ที่รันจริงทุกครั้ง

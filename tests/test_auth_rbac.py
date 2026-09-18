@@ -96,7 +96,7 @@ async def test_reject_requires_review_notes(client):
 
 # -------------------------------------------------------------- strict mode
 def test_strict_mode_rejects_anonymous(client, monkeypatch):
-    monkeypatch.setattr(settings, "jwt_secret", "test-secret", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", "t" * 32, raising=False)
     r = client.get("/api/v1/content/stats")
     assert r.status_code == 200  # stats has no auth dep — anonymous OK
     # approve without token -> 401 (dependency runs before handler);
@@ -106,7 +106,7 @@ def test_strict_mode_rejects_anonymous(client, monkeypatch):
 
 
 def test_viewer_token_cannot_approve(client, monkeypatch):
-    monkeypatch.setattr(settings, "jwt_secret", "test-secret", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", "t" * 32, raising=False)
     token = create_access_token("viewer@x", "viewer")
     r = client.patch(
         "/api/v1/content/articles/00000000-0000-0000-0000-000000000000/approve",
@@ -117,7 +117,7 @@ def test_viewer_token_cannot_approve(client, monkeypatch):
 
 
 def test_generate_viewer_403(client, monkeypatch):
-    monkeypatch.setattr(settings, "jwt_secret", "test-secret", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", "t" * 32, raising=False)
     bad = create_access_token("v@x", "viewer")
     r = client.post(
         "/api/v1/content/generate",
@@ -133,6 +133,28 @@ def test_production_without_jwt_secret_refuses_boot(monkeypatch):
 
     monkeypatch.setattr(settings, "env", "production", raising=False)
     monkeypatch.setattr(settings, "jwt_secret", "", raising=False)
-    with pytest.raises(RuntimeError, match="ENV=production requires JWT_SECRET"):
+    with pytest.raises(RuntimeError, match="empty JWT_SECRET"):
+        with TestClient(app):
+            pass
+
+
+def test_production_short_jwt_secret_refuses_boot(monkeypatch):
+    """Production requires cryptographically sized HMAC secrets."""
+    from backend.main import app
+
+    monkeypatch.setattr(settings, "env", "production", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", "too-short", raising=False)
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
+        with TestClient(app):
+            pass
+
+
+def test_production_empty_jwt_rotation_list_refuses_boot(monkeypatch):
+    """Comma-only rotation input must not count as configured auth."""
+    from backend.main import app
+
+    monkeypatch.setattr(settings, "env", "production", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", ",,,", raising=False)
+    with pytest.raises(RuntimeError, match="JWT_SECRET"):
         with TestClient(app):
             pass

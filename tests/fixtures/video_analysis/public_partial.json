@@ -1,0 +1,82 @@
+{
+  "schema_version": "1.0.0",
+  "contract_type": "social_video_analysis",
+  "job": {
+    "id": "fixture-job",
+    "mode": "deep",
+    "allow_cloud_media": false,
+    "save_media": false,
+    "worker_id": "fixture-worker"
+  },
+  "source": {
+    "url": "https://example.com/public-video",
+    "access_mode": "public_only",
+    "platform": "fixture"
+  },
+  "status": "partial",
+  "evidence": [
+    {
+      "id": "transcript.1",
+      "kind": "transcript",
+      "source": "local_whisper",
+      "verification": "observed",
+      "confidence": 0.7,
+      "text": "fixture speech",
+      "start_sec": 0.0,
+      "end_sec": 1.0,
+      "artifact_ref": null
+    }
+  ],
+  "timeline": [
+    {
+      "id": "timeline.transcript.transcript.1",
+      "start_sec": 0.0,
+      "end_sec": 1.0,
+      "kind": "transcript",
+      "text": "fixture speech",
+      "evidence_ids": ["transcript.1"]
+    }
+  ],
+  "transcript": {
+    "status": "available",
+    "language": "en",
+    "text": "fixture speech",
+    "segments": [
+      {
+        "start_sec": 0.0,
+        "end_sec": 1.0,
+        "text": "fixture speech",
+        "speaker": "SPEAKER_00",
+        "evidence_ids": ["transcript.1"]
+      }
+    ],
+    "speaker_segmentation": {"status": "available"}
+  },
+  "visual_analysis": {
+    "status": "partial",
+    "frames": [],
+    "frame_sampling": {"mode": "scene_change", "complete_frame_scan": false},
+    "scenes": [],
+    "detected_text": []
+  },
+  "analysis": {
+    "summary": "Fixture summary",
+    "key_points": ["Fixture point"],
+    "hook": "Fixture hook",
+    "audience": [],
+    "emotional_tone": [],
+    "call_to_action": null,
+    "editing_techniques": [],
+    "content_ideas": [],
+    "evidence_refs": ["transcript.1"]
+  },
+  "claims": [],
+  "provenance": {
+    "public_only": true,
+    "retrieved_at": "2026-09-14T00:00:00+00:00",
+    "provider_calls": [],
+    "consent": {"allow_cloud_media": false, "save_media": false}
+  },
+  "limitations": ["Fixture is synthetic and does not prove provider availability."],
+  "privacy": {"redaction_applied": true, "credentials_used": false}
+}

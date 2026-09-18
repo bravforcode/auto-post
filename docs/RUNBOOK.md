@@ -2,6 +2,11 @@
 
 Six incidents you will actually hit, with symptom → cause → fix.
 
+> This document retains local-development and legacy operational incidents.
+> For the Linux VPS controlled private-YouTube deployment, use
+> [RUNBOOK_YOUTUBE_PRIVATE_PILOT.md](RUNBOOK_YOUTUBE_PRIVATE_PILOT.md) as the
+> authoritative procedure.
+
 ---
 
 ## 1. Docker daemon dead
@@ -177,75 +182,72 @@ fresh DB or just `alembic upgrade head`.
 
 **Rule of thumb:**
 
-- **New deployment (empty DB):** `alembic upgrade head` is enough.
-  Migrations 0001..0008 ship explicit DDL that runs in both sync
-  and async env (commit `4ccd85b` made 0001 async-safe). You do not
-  need `init_schema.py` for a clean install.
-- **Tests / dev bootstrap on a non-prod DSN (e.g. sqlite file or
-  ephemeral postgres):** `init_schema.py` is still useful because
-  it bypasses alembic's transactional DDL quirks and applies the
-  model definitions directly. It is idempotent (re-runs are
-  no-ops).
-- **Reconciling a half-migrated DB** (alembic stamped head but
-  indexes missing, e.g. the 0007/0008 split): run `alembic upgrade
-  head` again. 0008 is idempotent and creates only the missing
-  indexes.
+- **Production or PostgreSQL staging:** use `alembic upgrade head` with an
+  explicit `postgresql+asyncpg://` DSN. The revision chain includes pgvector
+  DDL and is not a SQLite migration path. Verify the result with
+  `scripts/verify_migrations.py` against a disposable or approved PostgreSQL
+  database.
+- **Local private pilot:** use `scripts/init_schema_sqlite.py` through
+  `scripts/local_pilot.py`. This is a separate SQLite bootstrap path and is not
+  an Alembic substitute for production.
+- **Tests:** use the fixture setup from `tests/conftest.py`; do not infer that
+  a passing SQLite unit suite proves PostgreSQL migration compatibility.
+- **Reconciling a half-migrated PostgreSQL DB:** inspect `alembic current`,
+  `alembic heads`, and the migration log first. Take/validate a backup and use
+  a tested forward migration. Never stamp or downgrade merely to silence a
+  version mismatch.
 
-**Don't** mix the two paths for the same DSN — alembic tracks
-applied revisions in `alembic_version`, so the second
-`init_schema.py` run on a previously-alembic-managed DB will see a
-"current revision" stamp but a schema created by the wrong path.
-The result is usually a clean schema but a confused operator.
+**Don't** mix SQLite bootstrap and Alembic for the same local-pilot DSN, and do
+not run the destructive `--drop` mode outside a throwaway development database.
+The deployment gate is the PostgreSQL migrate service; startup `create_all` and
+additive ALTER fallbacks are development/test compatibility only.
 
-If you do need to bootstrap a fresh dev DB, the recommended
-sequence is:
+Safe shape check (does not mutate a database):
 
-```bash
-# 1. Create the database (manually or via the docker-compose service).
-# 2. Apply the migrations.
-DATABASE_URL=... alembic upgrade head
-# 3. (Optional) re-run init_schema.py to confirm idempotency.
-DATABASE_URL=... python scripts/init_schema.py
+```powershell
+.\venv\Scripts\python.exe scripts\doctor.py --json
+.\venv\Scripts\python.exe -m alembic heads
 ```
-
-If `init_schema.py` errors after a successful `alembic upgrade`,
-the schema is correct — the error is reporting that CREATE TABLE
-can't run because the table already exists. That is the intended
-behaviour.
 
 ---
 
-## 8. ENABLE_TENANT_SCOPING silently leaking rows
+## 8. Tenant mode and JWT startup policy
 
-**Symptom:** With `ENABLE_TENANT_SCOPING=true` in `.env`, the
-`/api/v1/content/*` and `/api/v1/social/*` endpoints return rows that
-should not be visible to the caller's tenant. Or the app starts
-logging: `[tenant] WARNING: ENABLE_TENANT_SCOPING=true but JWT_SECRET
-is empty (open-dev mode)…`
+`TENANT_MODE` is the authoritative deployment setting. Set it explicitly in
+staging and production; the value is normalized with `strip().lower()` and
+then validated, so padding cannot bypass the strict startup checks.
 
-**Cause:** The tenant filter only applies when the principal has a
-non-null `tenant_id`. In open-dev auth (`JWT_SECRET=""`), the implicit
-principal has `tenant_id=None` and `scoped_query` short-circuits to
-"no filter". Locally that's the intended single-tenant dev experience;
-in any other environment it is a data-leak footgun.
+- `TENANT_MODE=single` preserves the documented single-tenant mode. Tenant
+  claims are not required, legacy rows may keep `tenant_id=NULL`, and empty
+  `JWT_SECRET` is permitted only for local development open mode.
+- `TENANT_MODE=multi` requires a verified JWT with a non-empty `tenant_id`
+  claim. User-originated Celery payloads must carry that tenant explicitly.
+  `DEFAULT_TENANT_ID` is reserved for explicitly system-owned seed or
+  maintenance tasks and is required when those tasks run without a tenant
+  argument; it is never a fallback for a caller task with missing context.
+- `ENABLE_TENANT_SCOPING` is deprecated compatibility support for older
+  development configurations. If `TENANT_MODE` is set, it cannot override
+  that mode; in particular, `TENANT_MODE=multi` remains scoped when the
+  legacy flag is false. Do not use the flag as the deployment contract.
 
-**Fix:**
+Every non-empty raw `JWT_SECRET` segment is validated at application startup.
+Rotation-list segments are separated only by a literal comma; each segment
+must contain at least 32 UTF-8 bytes and printable ASCII only. Whitespace,
+control/format characters, Unicode/confusable separator material, commas,
+empty segments, and whitespace-only values are rejected. The raw value is
+never stripped into open mode. Empty `JWT_SECRET` is allowed only in
+`ENV=development` with single-tenant open mode; staging and production always
+require a valid secret.
 
-- **Local dev single-tenant:** leave `ENABLE_TENANT_SCOPING` unset /
-  false. Default is `false`; the helpers are no-ops.
-- **Local dev multi-tenant:** set both `JWT_SECRET` (anything) and
-  `ENABLE_TENANT_SCOPING=true`. Open-dev only happens with the
-  explicit `JWT_SECRET=""` combination, which the warning pins.
-- **Prod:** set `JWT_SECRET` from a secret manager, mint real tokens
-  with a `tenant_id` claim via `create_access_token(email, role,
-  tenant_id=...)`, and set `ENABLE_TENANT_SCOPING=true`. Every
-  request goes through `get_current_user_from_token` which extracts
-  the claim; the helpers apply the filter; cross-tenant reads return
-  404 (see test cases in `tests/test_multi_tenancy.py`).
+### VideoAnalysisRun parent-job invariant
 
-If the warning appears in prod logs, the deployment is misconfigured
-and the operator should treat it as a P0 incident — the flag is on
-but isolation is silently disabled.
+`VideoAnalysisRun` intentionally has no independent `tenant_id` column in the
+current schema. A run is tenant-owned through its parent `VideoAnalysisJob`.
+Every run lookup, lease, cleanup, and result operation must first verify the
+parent job under the caller/worker tenant scope. Do not add an ID-only run
+lookup or treat a run ID as sufficient tenant context. If a future workflow
+cannot prove the parent job, it must fail closed until the schema and tests
+provide an explicit tenant boundary.
 
 ---
 

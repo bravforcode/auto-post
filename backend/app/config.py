@@ -7,10 +7,24 @@ bridge below feeds them from the unified META_*/LINE_* env fields WITHOUT
 touching agent files (spec §6 does not list social agents as modified).
 """
 import os
+import sys
 from typing import Any
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+_ALLOWED_ENVIRONMENTS = frozenset({"development", "staging", "production"})
+
+
+def normalize_environment(value: Any) -> str:
+    """Normalize a deployment environment and reject unknown values."""
+    if not isinstance(value, str):
+        raise ValueError("ENV must be one of: development, staging, production")
+    normalized = value.strip().lower()
+    if normalized not in _ALLOWED_ENVIRONMENTS:
+        raise ValueError("ENV must be one of: development, staging, production")
+    return normalized
 
 
 def _parse_webhook_map(raw: str) -> dict[str, str]:
@@ -22,6 +36,33 @@ def _parse_webhook_map(raw: str) -> dict[str, str]:
             k, _, v = part.partition("=")
             out[k.strip()] = v.strip()
     return out
+
+
+_SECRET_FILE_FIELDS: tuple[tuple[str, str], ...] = (
+    ("jwt_secret", "jwt_secret_file"),
+    ("database_url", "database_url_file"),
+    ("youtube_client_secret", "youtube_client_secret_file"),
+    ("youtube_refresh_token", "youtube_refresh_token_file"),
+    ("smtp_password", "smtp_password_file"),
+    ("meta_page_token", "meta_page_token_file"),
+    ("tiktok_access_token", "tiktok_access_token_file"),
+    ("r2_secret_access_key", "r2_secret_access_key_file"),
+    ("openai_api_key", "openai_api_key_file"),
+    ("anthropic_api_key", "anthropic_api_key_file"),
+    ("video_analysis_worker_token", "video_analysis_worker_token_file"),
+    ("stripe_secret_key", "stripe_secret_key_file"),
+    ("stripe_webhook_secret", "stripe_webhook_secret_file"),
+)
+
+
+def _read_secret_file(path: str, *, strip: bool = True) -> str:
+    """Read a secret file, optionally preserving bytes for strict validation."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = handle.read()
+            return value.strip() if strip else value
+    except OSError:
+        return ""
 
 
 class Settings(BaseSettings):
@@ -44,15 +85,15 @@ class Settings(BaseSettings):
     audit_retention_days: int = 90
 
     # --- Multi-tenancy ---
-    # When False (default), tenant_id is nullable everywhere and queries
-    # don't scope — backwards-compatible with single-tenant deployments.
-    # When True, every business row carries a non-null tenant_id and
-    # queries filter on the JWT's tenant_id claim.
+    # ``tenant_mode`` is authoritative for staging/production. ``None`` keeps
+    # development's documented single-tenant default. The legacy boolean is
+    # deprecated and only provides development compatibility when TENANT_MODE
+    # is unset; an explicit TENANT_MODE always wins.
+    tenant_mode: str | None = None
     enable_tenant_scoping: bool = False
     # The tenant the Celery worker / cron runs as. Set via env
-    # DEFAULT_TENANT_ID per worker. When empty, tenant isolation
-    # assumes the system is single-tenant (no row will be rejected
-    # because sys_tid is None).
+    # DEFAULT_TENANT_ID per worker. Multi-tenant system tasks fail closed
+    # when this is empty rather than falling back to an ID-only lookup.
     default_tenant_id: str = ""
 
     # --- AI cost guard ---
@@ -92,6 +133,21 @@ class Settings(BaseSettings):
     youtube_privacy_status: str = "private"  # private | unlisted | public
     youtube_category_id: str = "22"  # People & Blogs
 
+
+    # --- Controlled YouTube private pilot ---
+    # Pilot mode is intentionally opt-in. All publish-time checks live in
+    # backend.app.pilot as well, so a stale process cannot bypass these values.
+    pilot_mode: bool = False
+    pilot_test_asset_dir: str = ""
+    pilot_retention_days: int = 14
+    pilot_metadata_marker: str = "AUTO-POST PILOT"
+    youtube_daily_upload_cap: int = 4
+
+    # File-backed OAuth secrets let Docker secrets be used without copying a
+    # credential into a Compose environment variable.
+    youtube_client_secret_file: str = ""
+    youtube_refresh_token_file: str = ""
+
     # --- Auth (JWT) ---
     # Resolve order: env JWT_SECRET, then file at $JWT_SECRET_FILE
     # (Docker secrets / k8s projected volumes). The file-based path is
@@ -99,32 +155,47 @@ class Settings(BaseSettings):
     # wire it up — no shell pipe required.
     jwt_secret: str = ""  # empty + development => open mode (local dev only)
     jwt_algorithm: str = "HS256"
+    # Rotation currently supports only a single-process development topology.
+    # Other topologies fail closed until a shared coordination protocol is
+    # implemented and tested; process-local settings cannot converge safely.
+    jwt_rotation_coordination: str = "single_process"
+    # A separate operator confirmation is required before process-local
+    # rotation is allowed. The coordination value alone is not evidence that
+    # the running topology actually has one API process.
+    jwt_rotation_single_process_confirmed: bool = False
 
     @model_validator(mode="before")
     @classmethod
-    def _load_jwt_secret_from_file(cls, data: Any) -> Any:
-        """If JWT_SECRET is unset but JWT_SECRET_FILE points to a readable
-        file, load the secret from the file. Used by the production
-        compose overlay (secrets mount → /run/secrets/jwt_secret) and
-        by k8s projected volumes that surface secrets as files.
+    def _load_file_backed_secrets(cls, data: Any) -> Any:
+        """Load Docker/Kubernetes secret files only when the value is unset.
+
+        Plain environment variables deliberately win over their ``*_FILE``
+        counterpart, which keeps local development and emergency credential
+        rotation predictable.
         """
-        if isinstance(data, dict):
-            if not data.get("jwt_secret") and data.get("jwt_secret_file"):
-                try:
-                    with open(data["jwt_secret_file"], encoding="utf-8") as fh:
-                        data["jwt_secret"] = fh.read().strip()
-                except OSError:
-                    # Caller wanted file-based secret but couldn't read
-                    # it — leave jwt_secret empty; main.py's production
-                    # boot guard will refuse to start the app.
-                    pass
-        return data
+        if not isinstance(data, dict):
+            return data
+        values = dict(data)
+        for value_field, file_field in _SECRET_FILE_FIELDS:
+            if values.get(value_field):
+                continue
+            path = values.get(file_field)
+            if path:
+                secret = _read_secret_file(
+                    str(path),
+                    strip=value_field != "jwt_secret",
+                )
+                if secret:
+                    values[value_field] = secret
+        return values
 
     jwt_secret_file: str = ""  # path to file containing jwt_secret
     access_token_expire_minutes: int = 60 * 12
 
+    database_url_file: str = ""
+
     # --- Security: CORS + CSRF ---
-    # Comma-separated origin list. Empty = "*" (dev only). Production MUST
+    # Comma-separated origin list. Empty = "*" (dev only). Staging/production MUST
     # set this to the front-end's exact origin(s) — wildcard + Bearer-token
     # is a documented CORS footgun (e.g. https://github.com/0xInfection/AWSomeX).
     cors_origins: str = "*"
@@ -140,9 +211,28 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://localhost:6379/1"
     celery_result_backend: str = "redis://localhost:6379/2"
 
+    # --- Social Video Reader hybrid worker ---
+    # The API/Celery control plane never downloads media itself. It calls a
+    # separate worker (normally on the operator's PC/WSL) over this URL.
+    video_analysis_worker_url: str = ""
+    video_analysis_worker_token: str = ""
+    video_analysis_worker_token_file: str = ""
+    video_analysis_timeout_sec: int = 900
+    video_analysis_cleanup_alert_hours: int = 2
+    # Per-process hard ceilings for one analysis worker. The durable run lease
+    # remains the cross-process guard; these values stop one worker from
+    # accepting an accidentally unbounded request.
+    video_analysis_max_concurrent_jobs: int = 2
+    video_analysis_max_frames: int = 3600
+    video_analysis_max_chars: int = 100_000
+    video_analysis_max_seconds: int = 3600
+
     # --- AI ---
     openai_api_key: str = ""
     anthropic_api_key: str = ""
+
+    openai_api_key_file: str = ""
+    anthropic_api_key_file: str = ""
 
     # --- Publish webhooks: SITE_REBUILD_WEBHOOKS=site_a=https://...,site_b=... ---
     site_rebuild_webhooks: str = ""
@@ -152,6 +242,9 @@ class Settings(BaseSettings):
     # signed by nothing — anyone who learns the URL can trigger a rebuild.
     site_rebuild_webhook_secret: str = ""
 
+    meta_page_token_file: str = ""
+    tiktok_access_token_file: str = ""
+
     # --- Stripe (funnel webhook receiver) ---
     # Empty by default — open-mode safe. Set via env or .env file.
     # Used by /api/v1/funnel/stripe-webhook to verify HMAC and process events.
@@ -159,12 +252,74 @@ class Settings(BaseSettings):
     stripe_webhook_secret: str = ""
     stripe_publishable_key: str = ""
 
+    stripe_secret_key_file: str = ""
+    stripe_webhook_secret_file: str = ""
+
     # --- R2 / S3 media upload (spec §2.5 MediaService.upload_to_r2) ---
     r2_account_id: str = ""
     r2_access_key_id: str = ""
     r2_secret_access_key: str = ""
     r2_bucket: str = ""
     r2_public_base_url: str = ""
+
+    r2_secret_access_key_file: str = ""
+
+    # --- SMTP operator alerts ---
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_password_file: str = ""
+    smtp_from: str = ""
+    smtp_to: str = ""  # comma-separated recipients
+    smtp_use_tls: bool = True
+
+
+    @model_validator(mode="after")
+    def _validate_pilot_safety(self) -> "Settings":
+        """Reject configuration that could make a pilot upload discoverable."""
+        environment = normalize_environment(self.env)
+        if self.pilot_mode and self.youtube_privacy_status != "private":
+            raise ValueError(
+                "PILOT_MODE=true requires YOUTUBE_PRIVACY_STATUS=private"
+            )
+        if self.youtube_daily_upload_cap < 1:
+            raise ValueError("YOUTUBE_DAILY_UPLOAD_CAP must be at least 1")
+        if self.pilot_retention_days < 1:
+            raise ValueError("PILOT_RETENTION_DAYS must be at least 1")
+        if self.pilot_mode and not self.pilot_metadata_marker.strip():
+            raise ValueError("PILOT_METADATA_MARKER must not be empty in pilot mode")
+        if environment in {"production", "staging"} and self.site_rebuild_webhooks.strip():
+            if _parse_webhook_map(self.site_rebuild_webhooks) and not self.site_rebuild_webhook_secret.strip():
+                raise ValueError("production configured webhook requires a webhook secret")
+        if self.video_analysis_max_concurrent_jobs < 1:
+            raise ValueError("VIDEO_ANALYSIS_MAX_CONCURRENT_JOBS must be at least 1")
+        if self.video_analysis_max_frames < 1:
+            raise ValueError("VIDEO_ANALYSIS_MAX_FRAMES must be at least 1")
+        if self.video_analysis_max_chars < 1:
+            raise ValueError("VIDEO_ANALYSIS_MAX_CHARS must be at least 1")
+        if self.video_analysis_max_seconds < 1:
+            raise ValueError("VIDEO_ANALYSIS_MAX_SECONDS must be at least 1")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_security_modes(self) -> "Settings":
+        self.env = normalize_environment(self.env)
+        tenant_mode = (self.tenant_mode or "").strip().lower()
+        if tenant_mode and tenant_mode not in {"single", "multi"}:
+            raise ValueError("TENANT_MODE must be 'single' or 'multi'")
+        if tenant_mode == "single" and self.enable_tenant_scoping:
+            raise ValueError(
+                "TENANT_MODE=single conflicts with ENABLE_TENANT_SCOPING=true"
+            )
+        coordination = (self.jwt_rotation_coordination or "").strip().lower()
+        if coordination not in {"single_process", "shared_redis"}:
+            raise ValueError(
+                "JWT_ROTATION_COORDINATION must be 'single_process' or 'shared_redis'"
+            )
+        self.tenant_mode = tenant_mode or None
+        self.jwt_rotation_coordination = coordination
+        return self
 
     # ---- legacy-name bridges (agents read these via getattr) ----
     @property
@@ -216,52 +371,121 @@ class Settings(BaseSettings):
         return _parse_webhook_map(self.site_rebuild_webhooks)
 
 
-settings = Settings()
+class _SettingsReference:
+    """Late-bound facade that keeps ``from ... import settings`` refreshable.
+
+    Older modules imported the singleton during import. Tests and runtime
+    configuration reloads then replaced ``config.settings`` while those modules
+    silently kept the old object. The facade resolves the module attribute on
+    every access, including direct test assignments to ``config.settings``.
+    """
+
+    __slots__ = ("_value",)
+
+    def __init__(self, value: Settings) -> None:
+        object.__setattr__(self, "_value", value)
+
+    def _target(self) -> Settings:
+        current = vars(sys.modules[__name__]).get("settings")
+        if current is self:
+            return object.__getattribute__(self, "_value")
+        if isinstance(current, Settings):
+            return current
+        return object.__getattribute__(self, "_value")
+
+    def replace(self, value: Settings) -> None:
+        object.__setattr__(self, "_value", value)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "_value":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._target(), name, value)
+
+    def __repr__(self) -> str:
+        return repr(self._target())
 
 
-# ---------------------------------------------------------------------------
-# Test helper — reset the global settings singleton
-# ---------------------------------------------------------------------------
+_settings_reference = _SettingsReference(Settings())
+settings: Settings | _SettingsReference = _settings_reference
+
+
 def get_settings(**overrides: Any) -> Settings:
-    """Return the global settings, optionally recreating it with overrides.
+    """Return the current settings object, optionally replacing it for a test.
 
-    Production code should just ``from backend.app.config import settings``.
-    Tests that need to flip a flag without leaking into the next test
-    should call ``reset_settings(enable_tenant_scoping=True)`` instead of
-    mutating ``settings`` in place — the helper rebinds *every* module
-    that already imported ``settings`` so ``from backend.app.config import
-    settings`` and ``from backend.app.auth import settings`` stay in sync
-    when the test rebinds.
+    Production code may use either this helper or the exported ``settings``
+    facade. Both see a replacement immediately; code no longer needs a list of
+    hand-maintained module rebinds.
     """
     global settings
     if overrides:
-        settings = Settings(**overrides, _env_file=None)
-        # Rebind in modules that captured the old instance at import time.
-        # This is the reason tests previously had to do
-        # ``cfg.settings = cfg.Settings(_env_file=None); auth_mod.settings = cfg.settings``
-        # manually — now one call is enough.
-        try:
-            import backend.app.auth as _auth_mod  # noqa: WPS433
+        _settings_reference.replace(Settings(**overrides, _env_file=None))
+        settings = _settings_reference
+    current = settings
+    if isinstance(current, _SettingsReference):
+        return current._target()
+    return current
 
-            _auth_mod.settings = settings
-        except ImportError:
-            pass
-        try:
-            import backend.app.tenant as _tenant_mod  # noqa: WPS433
 
-            # tenant.py reads settings dynamically, nothing to rebind
-            pass
-        except ImportError:
-            pass
-        try:
-            import backend.app.metrics as _metrics_mod  # noqa: WPS433
+def resolve_tenant_mode(active: Any | None = None) -> str:
+    """Resolve the authoritative mode with development legacy compatibility."""
+    current = active if active is not None else get_settings()
+    requested = str(getattr(current, "tenant_mode", "") or "").strip().lower()
+    if requested in {"single", "multi"}:
+        return requested
+    return "multi" if bool(getattr(current, "enable_tenant_scoping", False)) else "single"
 
-            pass
-        except ImportError:
-            pass
-    return settings
+
+def is_multi_tenant_mode(active: Any | None = None) -> bool:
+    return resolve_tenant_mode(active) == "multi"
+
+
+def tenant_mode_is_explicit(active: Any | None = None) -> bool:
+    """Return whether the authoritative TENANT_MODE value was supplied.
+
+    ``ENABLE_TENANT_SCOPING`` remains a development compatibility inference
+    for old callers, but it is never sufficient to make staging or production
+    startup unambiguous.
+    """
+    current = active if active is not None else get_settings()
+    requested = str(getattr(current, "tenant_mode", "") or "").strip().lower()
+    return requested in {"single", "multi"}
+
+
+def validate_tenant_startup(active: Any | None = None) -> None:
+    """Reject tenant configurations that cannot be operated safely."""
+    current = active if active is not None else get_settings()
+    environment = normalize_environment(getattr(current, "env", "development"))
+    if environment in {"staging", "production"} and not tenant_mode_is_explicit(current):
+        raise RuntimeError(
+            f"Refusing to start: ENV={getattr(current, 'env', environment)} "
+            "requires explicit TENANT_MODE=single or TENANT_MODE=multi"
+        )
+    if not is_multi_tenant_mode(current):
+        return
+    if not str(getattr(current, "jwt_secret", "") or "").strip():
+        raise RuntimeError("Refusing to start: multi-tenant mode requires JWT_SECRET")
+    if environment in {"staging", "production"} and not str(
+        getattr(current, "default_tenant_id", "") or ""
+    ).strip():
+        raise RuntimeError(
+            "Refusing to start: multi-tenant system tasks require DEFAULT_TENANT_ID"
+        )
 
 
 def reset_settings(**overrides: Any) -> Settings:
-    """Alias for get_settings — clearer intent in tests."""
-    return get_settings(**overrides)
+    """Replace settings from the current environment, primarily for tests.
+
+    Unlike :func:`get_settings` without overrides, this always constructs a
+    fresh object and restores the exported late-bound facade. That gives test
+    fixtures one isolation primitive even when an older test assigned
+    ``config.settings`` directly.
+    """
+    global settings
+    value = Settings(**overrides, _env_file=None)
+    _settings_reference.replace(value)
+    settings = _settings_reference
+    return value

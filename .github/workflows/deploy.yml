@@ -1,18 +1,22 @@
-name: Deploy to Fly.io
+name: Deploy to Fly.io (manual legacy route)
 
 on:
-  push:
-    branches: [main, master]
-    paths:
-      - 'backend/**'
-      - 'automation/**'
-      - 'scripts/**'
-      - 'tools/**'
-      - 'requirements.txt'
-      - 'Dockerfile'
-      - 'fly.toml'
-      - '.github/workflows/deploy.yml'
-  workflow_dispatch:  # allow manual trigger
+  workflow_dispatch:
+    inputs:
+      legacy_confirm:
+        description: "Type yes to explicitly use the unverified legacy Fly route"
+        required: true
+        default: "no"
+        type: choice
+        options: ["no", "yes"]
+      fly_app:
+        description: "Verified Fly application name"
+        required: true
+        type: string
+      smoke_url:
+        description: "Verified HTTPS base URL for the deployed app"
+        required: true
+        type: string
 
 concurrency:
   group: deploy
@@ -24,23 +28,21 @@ jobs:
     # If CI is required, this is a redundant safety net for manual triggers.
     name: Test (gate)
     uses: ./.github/workflows/ci.yml
-    with:
-      # CI workflow doesn't take inputs; uses default branches.
-      pass-through: {}
 
   deploy:
-    name: Build & push image, deploy to Fly.io
+    name: Build & push image, deploy to Fly.io (explicit approval)
     needs: test
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.legacy_confirm == 'yes'
+    environment: production
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -48,16 +50,14 @@ jobs:
 
       - name: Extract metadata (tags, labels)
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
             type=sha,prefix=
-            type=ref,event=branch
-            type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
           push: true
@@ -67,25 +67,31 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Install flyctl
-        uses: superfly/flyctl-actions/setup-flyctl@master
+        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # master at 2026-09-18
 
       - name: Deploy to Fly.io
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          FLY_APP: ${{ inputs.fly_app }}
         run: |
           flyctl deploy \
             --remote-only \
+            --app "$FLY_APP" \
             --image ghcr.io/${{ github.repository }}:${{ github.sha }} \
             --strategy immediate
 
       - name: Smoke test (post-deploy)
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          SMOKE_URL: ${{ inputs.smoke_url }}
         run: |
-          # Wait a few seconds for the new machine to come up, then hit /healthz
+          case "$SMOKE_URL" in
+            https://*) ;;
+            *) echo "Smoke URL must use HTTPS"; exit 1 ;;
+          esac
           sleep 30
-          curl -fsSL "https://auto-post.fly.dev/healthz" || \
-            (echo "Smoke test failed" && exit 1)
+          BODY=$(curl -fsSL "${SMOKE_URL%/}/readyz")
+          printf '%s' "$BODY" | python3 -c 'import json,sys; data=json.load(sys.stdin); raise SystemExit(0 if data.get("ok") is True else 1)'
 
       - name: Notify on failure
         if: failure()

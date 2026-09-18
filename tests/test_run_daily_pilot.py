@@ -236,8 +236,8 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
       - 0 FB auto-posts (gen_with_ai tags items as channel='ai', not
         'facebook', so run_daily's filter at run_daily.run_once:100
         excludes them — known gap, documented in the test)
-      - 4 marketing-API calls (campaign, adset, creative, ad) —
-        all PAUSED
+          - 0 marketing-API calls because the default Ads path is a
+            side-effect-free dry-run preview
     """
     # Isolate the test from the shared generated/ dir.
     from automation import run_daily as run_daily_mod
@@ -292,6 +292,7 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
 
     def fake_ads() -> int:
         result = meta_poster.build_ad_campaign(dry_run=True)
+        captured["ads"] = result
         print("ADS:", str(result)[:400])
         return 0
 
@@ -325,20 +326,13 @@ def test_run_daily_happy_path_against_httpx_mock(monkeypatch, tmp_path):
         f"auto-posted; got {len(post_calls)} post calls: {post_calls!r}"
     )
 
-    # ADS call chain: campaign + adset + creative + ad = 4 distinct
-    # POSTs to the marketing API.
+    # The daily pipeline uses the safe Ads preview path. It reports the
+    # intended paused resources without creating anything remotely.
     ads_calls = [c for c in recorder.calls if "act_12345" in c["url"]]
-    assert len(ads_calls) >= 4, (
-        f"expected >=4 ads API calls, got {len(ads_calls)}: {ads_calls!r}"
-    )
-    # All ad-side calls that accept status must be PAUSED. dry-run
-    # is the whole point of run_daily — never spend money.
-    for c in ads_calls:
-        if "/adcreatives" in c["url"]:
-            continue
-        assert c["params"].get("status") == "PAUSED", (
-            f"ad request must be PAUSED in dry-run, got {c['params'].get('status')!r} for {c['url']!r}"
-        )
+    assert ads_calls == [], f"dry-run must not contact Meta Ads: {ads_calls!r}"
+    assert captured["ads"]["ok"] is True
+    assert captured["ads"]["dry_run"] is True
+    assert captured["ads"]["status"] == "PAUSED"
 
 
 # ── 3: kill switch — AI_DAILY_CAP_USD=0 blocks gen, no orphan post ──────

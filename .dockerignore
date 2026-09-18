@@ -23,6 +23,9 @@ venv/
 .env/
 .venv/
 
+# Frontend dependencies are installed inside the image from the lockfile.
+frontend/node_modules/
+
 # CRITICAL: never copy secrets
 .env
 .env.*

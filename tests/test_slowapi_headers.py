@@ -25,13 +25,12 @@ async def test_rate_limited_still_429s_without_headers():
     """Burst past /api/v1/auth/token (5/min). With headers disabled,
     the 429 still fires — headers are absent but limiting works."""
     from httpx import ASGITransport, AsyncClient
-    from backend.app.config import Settings
+    from backend.app import config as cfg
     from backend.app import rate_limit
 
-    os.environ["JWT_SECRET"] = "test-cors-secret"
-    cfg = Settings(_env_file=None)
+    cfg.reset_settings(env="development", jwt_secret="test-cors-secret-0123456789abcdef")
     from backend.app import auth as auth_mod
-    auth_mod.settings = cfg
+    auth_mod.settings = cfg.settings
 
     # Verify current production setting is headers disabled
     assert rate_limit.limiter._headers_enabled is False, "expected headers_enabled=False in prod config"

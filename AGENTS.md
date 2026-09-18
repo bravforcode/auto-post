@@ -79,3 +79,8 @@ Status flow: `pending → processing → draft → review → approved → publi
 - **Meta Graph v23.0** valid until Oct 2027 (v21 removed Jan 2027 — already bumped).
 - **No lint/typecheck config** beyond tsc in frontend build; don't assume biome/ruff.
 - **`start.ps1` reinstalls every run** (`pip install -r requirements.txt` unconditionally).
+
+# OpenWolf
+
+Read `.wolf/OPENWOLF.md` for the project protocol. Before reading files consult
+`.wolf/anatomy.md`; before code read `.wolf/cerebrum.md`.

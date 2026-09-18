@@ -8,15 +8,33 @@
 
 ## Authentication
 
-JWT Bearer tokens (`Authorization: Bearer <token>`), roles `viewer` / `editor` / `approver`.
+JWT Bearer tokens use `Authorization: Bearer <token>` and carry an approved
+`viewer`, `editor`, or `approver` role. The token must also contain non-empty
+`sub` and `jti` identity/lifecycle claims plus a valid future `exp` claim.
 
 | Mode | Condition | Behavior |
 |---|---|---|
-| **Open (dev)** | `JWT_SECRET` empty **and** `ENV=development` | Every request acts as `approver` (`dev@local`). Loud warning at boot. |
-| **Strict** | `JWT_SECRET` set | Bearer JWT required; role from token claim; `POST /api/v1/auth/token` returns 403 (identity lives upstream). |
-| **Refused** | `ENV=production` without `JWT_SECRET` | App refuses to boot (fail-closed). |
+| **Open (dev only)** | `ENV=development`, `TENANT_MODE=single`, and `JWT_SECRET` empty | Every request acts as `approver` (`dev@local`). Loud warning at boot. |
+| **Strict** | A valid raw `JWT_SECRET` or `JWT_SECRET_FILE` is configured | Bearer JWT required; role and tenant come from verified claims. |
+| **Refused** | Non-development, multi-tenant, or invalid non-empty secret configuration | Startup and token decoding fail closed. |
 
-Read-only endpoints below marked **public** carry no auth dependency at all — they work in every mode.
+JWT secret input is raw: at least 32 UTF-8 bytes, printable ASCII only. Any
+ASCII/Unicode whitespace, control/format character, comma, separator, or
+ambiguous material is rejected. File-backed secrets must not be trimmed or
+given a trailing newline.
+
+## Tenant isolation
+
+`TENANT_MODE` is authoritative and must be explicitly set to `single` or
+`multi` outside local development. In single mode, legacy rows may keep a NULL
+`tenant_id`. In multi mode, every authenticated user and business row must have
+the matching tenant claim; scoped ORM reads, inserts, queued tasks, and AI cost
+guards fail closed when context is missing or mismatched.
+
+`ENABLE_TENANT_SCOPING` is deprecated compatibility input for old development
+callers only. It must not replace an explicit mode in staging or production.
+Multi-tenant system maintenance additionally requires an explicit
+`DEFAULT_TENANT_ID`; ordinary user jobs may never inherit it.
 
 ## Conventions
 
@@ -26,14 +44,15 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 - Uniform errors across guarded routes: `401` missing/invalid Bearer, `403` wrong role, `404` unknown id, `409` invalid status transition, `422` validation failure.
 - Broker-down dispatch degrades gracefully: async triggers return `202` with `{"status": "queued_stored", "dispatched": false}` instead of failing.
 - Naive ISO datetimes (no timezone) are interpreted as UTC.
+- A `public` route is one with no authentication dependency; keyword reads are not public.
 
 ## System
 
 | Method | Path | Auth | Request body | Success codes | Response schema |
 |---|---|---|---|---|---|
-| `POST` | `/api/v1/auth/logout` | public | `—` | 200 | `—` |
-| `POST` | `/api/v1/auth/revoke` | public | `—` | 200 | `—` |
-| `POST` | `/api/v1/auth/rotate` | public | `RotateRequest` | 200, 422 | `HTTPValidationError` |
+| `POST` | `/api/v1/auth/logout` | any authenticated role | `—` | 200 | `—` |
+| `POST` | `/api/v1/auth/revoke` | any authenticated role | `—` | 200 | `—` |
+| `POST` | `/api/v1/auth/rotate` | role: approver | `RotateRequest` | 200, 422 | `HTTPValidationError` |
 | `POST` | `/api/v1/auth/token` | public | `TokenRequest` | 200, 422 | `HTTPValidationError` |
 | `POST` | `/api/v1/csrf` | public | `—` | 200 | `—` |
 | `GET` | `/healthz` | public | `—` | 200 | `—` |
@@ -58,10 +77,10 @@ Read-only endpoints below marked **public** carry no auth dependency at all — 
 | `POST` | `/api/v1/content/articles/{article_id}/publish` | role: approver | `—` | 200, 422 | `ContentArticleOut` |
 | `PATCH` | `/api/v1/content/articles/{article_id}/reject` | role: approver | `—` | 200, 422 | `ContentArticleOut` |
 | `POST` | `/api/v1/content/generate` | role: approver | `GenerateRequest` | 202, 422 | `HTTPValidationError` |
-| `GET` | `/api/v1/content/keywords` | public | `—` | 200, 422 | `ContentKeywordList` |
+| `GET` | `/api/v1/content/keywords` | role: approver|editor|viewer | `—` | 200, 422 | `ContentKeywordList` |
 | `POST` | `/api/v1/content/keywords` | role: approver|editor | `ContentKeywordCreate` | 201, 422 | `ContentKeywordOut` |
 | `POST` | `/api/v1/content/keywords/batch` | role: approver|editor | `—` | 201, 422 | `HTTPValidationError` |
-| `GET` | `/api/v1/content/keywords/{keyword_id}` | public | `—` | 200, 422 | `ContentKeywordOut` |
+| `GET` | `/api/v1/content/keywords/{keyword_id}` | role: approver|editor|viewer | `—` | 200, 422 | `ContentKeywordOut` |
 | `PATCH` | `/api/v1/content/keywords/{keyword_id}` | role: approver|editor | `ContentKeywordPatch` | 200, 422 | `ContentKeywordOut` |
 | `DELETE` | `/api/v1/content/keywords/{keyword_id}` | role: approver | `—` | 204, 422 | `HTTPValidationError` |
 | `POST` | `/api/v1/content/publish` | role: approver | `PublishRequest` | 202, 422 | `HTTPValidationError` |

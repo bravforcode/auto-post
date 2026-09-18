@@ -38,7 +38,7 @@ def _pg_reachable() -> bool:
         return False
 
 
-pytestmark = pytest.mark.skipif(
+PG_ONLY = pytest.mark.skipif(
     not _pg_reachable(),
     reason="PostgreSQL on localhost:5433 not reachable; skipping DR backup test",
 )
@@ -69,6 +69,7 @@ async def _drop_test_db(name: str):
         await admin.close()
 
 
+@PG_ONLY
 def test_backup_roundtrip_preserves_row_counts():
     """pg_dump the autopost DB, restore into a fresh DB, compare counts.
 
@@ -83,6 +84,38 @@ def test_backup_roundtrip_preserves_row_counts():
         pytest.skip("pg_dump not on PATH; install postgresql-client to enable")
 
     asyncio.run(_check_roundtrip())
+
+
+def test_restore_drill_defaults_to_current_migration_head(monkeypatch, tmp_path, capsys):
+    """The default restore expectation tracks the current Alembic head."""
+    from scripts import restore_drill
+
+    backup = tmp_path / "backup.dump"
+    backup.touch()
+    calls = []
+
+    def fake_run(command, *, env):
+        calls.append(command)
+        if "SELECT version_num FROM alembic_version" in command:
+            return "0018_video_analysis_tenant_idempotency"
+        return ""
+
+    monkeypatch.setattr(restore_drill, "_run", fake_run)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "restore_drill.py",
+            str(backup),
+            "--apply",
+            "--database",
+            "dr_test_disposable",
+        ],
+    )
+
+    restore_drill.main()
+
+    assert "schema=0018_video_analysis_tenant_idempotency" in capsys.readouterr().out
 
 
 async def _check_roundtrip():

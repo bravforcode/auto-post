@@ -64,17 +64,20 @@ def test_celery_tasks_refuse_cross_tenant_lookup_when_scoping_enabled():
     # Enable multi-tenant scoping AND tell the worker it acts for "acme".
     saved_sc = cfg.settings.enable_tenant_scoping
     saved_tid = cfg.settings.default_tenant_id
+    saved_secret = cfg.settings.jwt_secret
     cfg.settings.enable_tenant_scoping = True
     cfg.settings.default_tenant_id = "acme"
+    cfg.settings.jwt_secret = "c" * 32
     try:
         # Pretend the system is acting on behalf of tenant "acme".
         from backend.tasks import content_engine_tasks as t
 
         with pytest.raises(PermissionError, match="tenant"):
-            asyncio.run(t._generate_article(a_kw))
+            asyncio.run(t._generate_article(a_kw, tenant_id="acme"))
     finally:
         cfg.settings.enable_tenant_scoping = saved_sc
         cfg.settings.default_tenant_id = saved_tid
+        cfg.settings.jwt_secret = saved_secret
         async def cleanup():
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.drop_all)
@@ -109,9 +112,11 @@ def test_celery_tasks_allow_same_tenant_lookup():
     asyncio.run(seed())
 
     saved_tenant = cfg.settings.default_tenant_id
+    saved_secret = cfg.settings.jwt_secret
     cfg.settings.default_tenant_id = "acme"  # bind worker to "acme"
     saved = cfg.settings.enable_tenant_scoping
     cfg.settings.enable_tenant_scoping = True
+    cfg.settings.jwt_secret = "c" * 32
     try:
         from backend.tasks import content_engine_tasks as t
         # Patch AI to no-op so we don't need a real OpenAI key.
@@ -126,12 +131,13 @@ def test_celery_tasks_allow_same_tenant_lookup():
             }
         with patch.object(t_mod, "generate_full_article", _noop_ai):
             with patch("backend.content_engine_service.generate_full_article", _noop_ai):
-                result = asyncio.run(t._generate_article(a_kw))
+                result = asyncio.run(t._generate_article(a_kw, tenant_id="acme"))
                 assert result["status"] == "draft_created"
                 assert result["tenant_id"] == "acme"
     finally:
         cfg.settings.enable_tenant_scoping = saved
         cfg.settings.default_tenant_id = saved_tenant
+        cfg.settings.jwt_secret = saved_secret
         async def cleanup():
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.drop_all)
@@ -165,15 +171,18 @@ def test_publish_article_refuses_cross_tenant():
 
     saved_sc = cfg.settings.enable_tenant_scoping
     saved_tid = cfg.settings.default_tenant_id
+    saved_secret = cfg.settings.jwt_secret
     cfg.settings.enable_tenant_scoping = True
     cfg.settings.default_tenant_id = "acme"
+    cfg.settings.jwt_secret = "c" * 32
     try:
         from backend.tasks import content_engine_tasks as t
         with pytest.raises(PermissionError, match="tenant"):
-            asyncio.run(t._publish_article(art_id))
+            asyncio.run(t._publish_article(art_id, tenant_id="acme"))
     finally:
         cfg.settings.enable_tenant_scoping = saved_sc
         cfg.settings.default_tenant_id = saved_tid
+        cfg.settings.jwt_secret = saved_secret
         async def cleanup():
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.drop_all)
@@ -232,3 +241,24 @@ def test_scope_disabled_passes_through_unchanged():
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.drop_all)
         asyncio.run(cleanup())
+
+
+def test_legacy_scoping_requires_serialized_tenant_for_ordinary_tasks():
+    """ENABLE_TENANT_SCOPING cannot silently turn a caller task into system work."""
+    from backend.app import config as cfg
+    from backend.app.tenant import TenantContextError
+    from backend.tasks import content_engine_tasks as tasks
+
+    cfg.reset_settings(
+        env="development",
+        jwt_secret="l" * 32,
+        tenant_mode=None,
+        enable_tenant_scoping=True,
+        default_tenant_id="legacy-system",
+    )
+    with pytest.raises(TenantContextError, match="tenant context"):
+        tasks._resolve_content_task_tenant(None)
+    assert tasks._resolve_content_task_tenant(
+        None,
+        allow_system_tenant=True,
+    ) == "legacy-system"

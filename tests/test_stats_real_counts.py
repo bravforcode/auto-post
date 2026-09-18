@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-TEST_SECRET = "test-stats-secret-" + uuid.uuid4().hex[:8]
+TEST_SECRET = "test-stats-secret-" + uuid.uuid4().hex
 os.environ["JWT_SECRET"] = TEST_SECRET
 os.environ.setdefault("ENV", "development")
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
@@ -21,8 +21,10 @@ os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 @pytest.fixture
 async def seeded_client():
     from backend.main import app
+    from backend.app import config as cfg
     from backend.app.database import Base, AsyncSessionLocal, engine
 
+    cfg.reset_settings(env="development", jwt_secret=TEST_SECRET)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
