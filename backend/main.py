@@ -11,24 +11,34 @@ were not extracted from graxia os (create_all would fail on unresolved FKs).
 import logging
 import os
 from contextlib import asynccontextmanager
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
-from backend.app.auth import ALL_ROLES, create_access_token
-from backend.app.config import settings
+from backend.app.auth import (
+    ALL_ROLES,
+    ROLE_APPROVER,
+    Principal,
+    create_access_token,
+    require_role,
+    validate_security_startup,
+    validate_jwt_secret,
+)
+from backend.app.config import get_settings, normalize_environment
 from backend.app.csrf import CSRF_TTL_SECONDS, mint_csrf_token
 from backend.app.database import Base, engine
 from backend.app.metrics import install_middleware, metrics
-from backend.app.rate_limit import LIMIT_AUTH_TOKEN, limiter
+from backend.app.rate_limit import FastAPICompatibleSlowAPIMiddleware, LIMIT_AUTH_TOKEN, limiter
 from backend.app.structlog_setup import configure_logging
 
 # Configure structured JSON logging before anything else writes logs.
-configure_logging(settings.env)
+configure_logging(get_settings().env)
 from backend.api.content_engine import funnel_router, go_router, router as content_router
 from backend.api.social import reels_router, social_router
+from backend.api.video_analysis import video_analysis_router
 from backend.models.content_engine import (
     AffiliateClick,
     AffiliateProgram,
@@ -40,7 +50,10 @@ from backend.models.content_engine import (
 )
 from backend.models.ml import EmbeddingCache, PromptVersion
 from backend.models.opportunity import Opportunity
-from backend.models.social import ApprovalAuditLog, ReelQueueItem, SocialPost
+from backend.models.social import ApprovalAuditLog, PilotUpload, ReelQueueItem, SocialPost
+from backend.models.video_analysis import VideoAnalysisJob
+from backend.models.video_analysis_run import VideoAnalysisRun
+from backend.models.publish_attempt import PublishAttempt
 from backend.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -49,8 +62,8 @@ logger = logging.getLogger(__name__)
 _STARTUP_TABLES = [
     User.__table__,
     Opportunity.__table__,
-    ContentKeyword.__table__,
     ContentArticle.__table__,
+    ContentKeyword.__table__,
     AffiliateProgram.__table__,
     AffiliateClick.__table__,
     RevenueSnapshot.__table__,
@@ -59,35 +72,49 @@ _STARTUP_TABLES = [
     SocialPost.__table__,
     ReelQueueItem.__table__,
     ApprovalAuditLog.__table__,
+    PilotUpload.__table__,
     EmbeddingCache.__table__,
     PromptVersion.__table__,
+    VideoAnalysisJob.__table__,
+    VideoAnalysisRun.__table__,
+    PublishAttempt.__table__,
 ]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    """Bootstrap convenience schema only outside production.
+
+    Production service containers are deliberately migration consumers, never
+    schema authors.  The one-shot ``migrate`` Compose service must reach
+    Alembic head before API/worker/scheduler startup.
+    """
     from sqlalchemy import inspect, text
 
-    # Fail-closed: open mode (empty JWT_SECRET) must never boot in production.
-    if settings.env == "production" and not settings.jwt_secret:
-        raise RuntimeError(
-            "Refusing to start: ENV=production requires JWT_SECRET. "
-            "Open-mode auth (anonymous approver) is only allowed in development."
-        )
-    if not settings.jwt_secret:
+    active = get_settings()
+    environment = normalize_environment(active.env)
+    validate_security_startup(active)
+    if environment in {"production", "staging"}:
+        redis_url = os.environ.get("REDIS_URL", "")
+        if not redis_url.startswith(("redis://", "rediss://")):
+            raise RuntimeError(
+                f"Refusing to start: ENV={environment} requires an explicit REDIS_URL "
+                "for shared rate-limit and JWT-revocation storage."
+            )
+        _validate_strict_cors_origins(active.cors_origins, environment)
+        logger.info("startup: %s mode; schema ownership is Alembic", environment)
+        yield
+        return
+
+    if not active.jwt_secret:
         logger.warning(
             "JWT_SECRET empty + ENV=%s -> auth DISABLED (all requests act as "
             "approver). NEVER expose this API or set ENV=production without JWT_SECRET.",
-            settings.env,
+            active.env,
         )
-
-    # (table, column, DDL type) — columns added post-extraction; create_all
-    # never alters existing tables, so we ALTER when missing.
-    # tenant_id was added in 0007_tenant_id; keep the startup path
-    # idempotent for test DBs that were stamped before that migration
-    # or for sqlite files created via create_all before the column
-    # existed.
-    _MISSING_COLUMNS = [
+    # Development/test convenience only. Existing SQLite fixtures predate the
+    # later additive migrations, so retain the narrow compatibility ALTERs.
+    missing_columns = [
         ("content_articles", "scheduled_at", "DATETIME"),
         ("reels_queue", "tiktok_publish_id", "VARCHAR(100)"),
         ("reels_queue", "youtube_video_id", "VARCHAR(100)"),
@@ -103,23 +130,47 @@ async def lifespan(app: FastAPI):
         ("opportunities", "tenant_id", "VARCHAR(64)"),
         ("users", "tenant_id", "VARCHAR(64)"),
         ("users", "role", "VARCHAR(20)"),
+        ("social_posts", "analysis_job_id", "VARCHAR(36)"),
+        ("reels_queue", "analysis_job_id", "VARCHAR(36)"),
+        ("video_analysis_jobs", "active_run_id", "VARCHAR(36)"),
+        ("video_analysis_jobs", "lease_token", "VARCHAR(96)"),
+        ("video_analysis_jobs", "lease_expires_at", "DATETIME"),
+        ("video_analysis_jobs", "input_sha256", "VARCHAR(64)"),
+        ("video_analysis_jobs", "analysis_result_hash", "VARCHAR(64)"),
+        ("video_analysis_jobs", "analysis_review_status", "VARCHAR(16)"),
+        ("video_analysis_jobs", "analysis_reviewed_by", "VARCHAR(255)"),
+        ("video_analysis_jobs", "analysis_reviewed_at", "DATETIME"),
+        ("social_posts", "analysis_result_hash", "VARCHAR(64)"),
     ]
     async with engine.begin() as conn:
         for table in _STARTUP_TABLES:
             await conn.run_sync(Base.metadata.create_all, tables=[table])
 
-        def _add_missing(sync_conn):
-            insp = inspect(sync_conn)
-            for table, column, ddl in _MISSING_COLUMNS:
-                existing = {c["name"] for c in insp.get_columns(table)}
+        def add_missing(sync_conn):
+            inspector = inspect(sync_conn)
+            for table, column, ddl in missing_columns:
+                existing = {item["name"] for item in inspector.get_columns(table)}
                 if column not in existing:
                     try:
                         sync_conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}"))
                         logger.info("startup: added %s.%s", table, column)
-                    except Exception as exc:  # DDL strings are sqlite-flavoured; never block boot
+                    except Exception as exc:
                         logger.warning("startup: could not add %s.%s (%s): %s", table, column, ddl, exc)
-        await conn.run_sync(_add_missing)
-    logger.info("startup: ensured %d tables", len(_STARTUP_TABLES))
+            # Existing development databases may receive the additive column
+            # as nullable. Backfill the safe default so response models and
+            # publish gates never interpret NULL as an approved review.
+            if "video_analysis_jobs" in inspector.get_table_names():
+                columns = {item["name"] for item in inspector.get_columns("video_analysis_jobs")}
+                if "analysis_review_status" in columns:
+                    try:
+                        sync_conn.execute(text(
+                            "UPDATE video_analysis_jobs SET analysis_review_status='not_required' "
+                            "WHERE analysis_review_status IS NULL"
+                        ))
+                    except Exception as exc:
+                        logger.warning("startup: could not backfill video analysis review status: %s", exc)
+        await conn.run_sync(add_missing)
+    logger.info("startup: ensured %d development/test tables", len(_STARTUP_TABLES))
     yield
 
 
@@ -145,6 +196,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 # decorator in api routers can read it. Exception handler converts the
 # RateLimitExceeded into a 429 with a JSON body.
 app.state.limiter = limiter
+app.add_middleware(FastAPICompatibleSlowAPIMiddleware)
 
 
 @app.exception_handler(RateLimitExceeded)
@@ -158,11 +210,36 @@ async def _rate_limit_handler(request, exc):
         pass
     return _rate_limit_exceeded_handler(request, exc)
 
-# CORS: explicit origin list in prod (no wildcard). Empty env var must
+# CORS: explicit origin list in staging/prod (no wildcard). Empty env var must
 # not nuke CORS silently — falls back to ["*"] only when JWT_SECRET is
 # also empty (i.e. dev open-mode). When JWT_SECRET is set we REQUIRE
 # at least one origin, otherwise a misconfigured prod deployment could
 # accidentally serve CORS=* to the world.
+def _validate_strict_cors_origins(raw_value: str, environment: str) -> list[str]:
+    origins = [origin.strip() for origin in raw_value.split(",") if origin.strip()]
+    if not origins:
+        raise RuntimeError(
+            f"ENV={environment} requires exact HTTPS CORS_ORIGINS; empty origins are refused"
+        )
+    for origin in origins:
+        parsed = urlsplit(origin)
+        if (
+            origin == "*"
+            or parsed.scheme.lower() != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise RuntimeError(
+                f"ENV={environment} requires exact HTTPS CORS_ORIGINS; "
+                "wildcard, credentials, paths, and non-HTTPS origins are refused"
+            )
+    return origins
+
+
 def _resolve_cors_origins() -> list[str]:
     # Read settings lazily (via cfg.settings) so tests that swap the
     # cached instance (e.g. test_csrf_and_cors) actually see their
@@ -173,7 +250,7 @@ def _resolve_cors_origins() -> list[str]:
     raw = [o.strip() for o in _s.cors_origins.split(",") if o.strip()]
     if raw and raw != ["*"]:
         return raw
-    if not _s.jwt_secret and _s.env == "development":
+    if not _s.jwt_secret and normalize_environment(_s.env) == "development":
         return ["*"]  # dev convenience
     # strict mode without explicit origins = empty allow-list = browser
     # will block all cross-origin requests. Surface as a startup warning
@@ -203,6 +280,7 @@ app.include_router(content_router, prefix="/api/v1")
 app.include_router(funnel_router, prefix="/api/v1")
 app.include_router(social_router, prefix="/api/v1")
 app.include_router(reels_router, prefix="/api/v1")
+app.include_router(video_analysis_router, prefix="/api/v1")
 app.include_router(go_router)  # no prefix — exact path /go/<slug>
 
 
@@ -213,10 +291,11 @@ async def healthz() -> dict:
     Returns 200 unconditionally (no I/O). Use this for Kubernetes
     liveness; use /readyz for readiness (which checks DB + broker).
     """
+    active = get_settings()
     return {
         "ok": True,
-        "env": settings.env,
-        "auth": "open-dev" if not settings.jwt_secret else "jwt",
+        "env": active.env,
+        "auth": "open-dev" if not active.jwt_secret else "jwt",
         "database": str(engine.url).split("@")[-1],  # never leak credentials
     }
 
@@ -239,8 +318,11 @@ async def readyz() -> Response:
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
         checks["db"] = "ok"
-    except Exception as exc:
-        checks["db"] = f"fail: {exc!s}"[:200]
+    except Exception:
+        # Do not return DSNs, hostnames, driver diagnostics, or SQL text from
+        # a public readiness endpoint. Operators can correlate the generic
+        # code with structured server logs.
+        checks["db"] = "fail: database_unavailable"
 
     # 2. Redis (Celery broker). Skipped if the env var isn't set.
     redis_url = os.getenv("CELERY_BROKER_URL", "").strip()
@@ -250,12 +332,28 @@ async def readyz() -> Response:
             r = redis_aio.from_url(redis_url, socket_timeout=2)
             pong = await r.ping()
             await r.aclose()
-            checks["broker"] = "ok" if pong else "fail: no PONG"
-        except Exception as exc:
-            checks["broker"] = f"fail: {exc!s}"[:200]
+            checks["broker"] = "ok" if pong else "fail: broker_no_pong"
+        except Exception:
+            checks["broker"] = "fail: broker_unavailable"
     else:
         # No broker configured; treat as informational skip.
         checks["broker"] = "skipped"
+
+    # 3. The heavy public-only worker is a separate dependency. In local dev
+    # it is informational when not configured; production must have a valid,
+    # authenticated transport and a responsive /healthz endpoint.
+    try:
+        from backend.video_analysis.runtime_probe import check_worker_readiness
+
+        worker_check = await check_worker_readiness()
+        if worker_check["status"] == "ok":
+            checks["analysis_worker"] = "ok"
+        elif worker_check["status"] == "skipped":
+            checks["analysis_worker"] = "skipped"
+        else:
+            checks["analysis_worker"] = f"fail: {worker_check['code']}"
+    except Exception:
+        checks["analysis_worker"] = "fail: worker_probe_failed"
 
     all_ok = all(v == "ok" or v == "skipped" for v in checks.values())
     payload = {"ok": all_ok, "checks": checks}
@@ -307,7 +405,7 @@ async def metrics_endpoint() -> Response:
 
 
 # --- token issuance (spec §2.1) --------------------------------------------
-from pydantic import BaseModel, EmailStr  # noqa: E402
+from pydantic import BaseModel, EmailStr, field_validator  # noqa: E402
 
 
 class TokenRequest(BaseModel):
@@ -326,14 +424,15 @@ async def issue_token(request: Request, payload: TokenRequest) -> dict:
     """
     if payload.role not in ALL_ROLES:
         raise HTTPException(status_code=422, detail=f"role must be one of {ALL_ROLES}")
-    if settings.jwt_secret:
+    active = get_settings()
+    if active.jwt_secret:
         # strict mode — self-service minting forbidden; identity lives upstream
         raise HTTPException(
             status_code=403,
             detail="strict mode: tokens are issued by your identity provider "
             "(share JWT_SECRET with graxia os); this endpoint only works in open mode",
         )
-    if settings.env != "development":
+    if normalize_environment(active.env) != "development":
         raise HTTPException(status_code=403, detail="token issuance disabled outside development")
     return {"access_token": create_access_token(payload.email, payload.role), "role": payload.role}
 
@@ -359,41 +458,34 @@ async def revoke_token(request: Request) -> dict:
     raw = auth.split(" ", 1)[1].strip()
     # Decode without failing on revocation (we want to revoke even if
     # the revocation table already contains it) but verify signature.
-    from jose import jwt as _jwt
-    from backend.app.auth import is_jti_revoked, revoke_jti, _jwt_secrets
+    import jwt as _jwt
+    from backend.app.auth import (
+        _jwt_secrets,
+        _require_verified_identity_claims,
+        is_jti_revoked,
+        revoke_jti,
+    )
 
+    active = get_settings()
     # Verify signature against the current rotation list
     claims = None
-    last_exc = None
     secrets = _jwt_secrets()
     if not secrets:
         raise HTTPException(status_code=503, detail="auth disabled in open mode")
     for sec in secrets:
         try:
-            claims = _jwt.decode(raw, sec, algorithms=[settings.jwt_algorithm])
+            claims = _jwt.decode(raw, sec, algorithms=[active.jwt_algorithm])
             break
-        except Exception as exc:  # noqa: BLE001
-            last_exc = exc
+        except _jwt.PyJWTError:
             continue
     if claims is None:
-        raise HTTPException(status_code=401, detail=f"invalid token: {last_exc}")
-    jti = claims.get("jti")
-    if not jti:
-        raise HTTPException(status_code=400, detail="token has no jti")
+        raise HTTPException(status_code=401, detail="invalid token")
+    _, jti = _require_verified_identity_claims(claims)
     # Check if already revoked — still return 200 (idempotent)
     if await is_jti_revoked(jti):
         return {"revoked": True, "jti": jti, "already_revoked": True}
-    exp = claims.get("exp")
-    ttl = 0
-    if exp is not None:
-        try:
-            # exp may be int timestamp or datetime
-            exp_ts = int(exp) if isinstance(exp, (int, float)) else int(exp.timestamp())  # type: ignore[union-attr]
-            ttl = max(1, exp_ts - int(__import__("time").time()))
-        except Exception:
-            ttl = settings.access_token_expire_minutes * 60
-    else:
-        ttl = settings.access_token_expire_minutes * 60
+    exp_ts = int(claims["exp"])
+    ttl = max(1, exp_ts - int(__import__("time").time()))
     await revoke_jti(jti, ttl)
     return {"revoked": True, "jti": jti}
 
@@ -402,10 +494,18 @@ class RotateRequest(BaseModel):
     new_secret: str
     old_secrets: list[str] = []  # operator hint; not stored or used for verify after flush
 
+    @field_validator("new_secret")
+    @classmethod
+    def validate_new_secret(cls, value: str) -> str:
+        return validate_jwt_secret(value)
+
 
 @app.post("/api/v1/auth/rotate")
 async def rotate_token(
-    request: Request, payload: RotateRequest,
+    payload: RotateRequest,
+    _operator: Principal = Depends(
+        require_role(ROLE_APPROVER, require_verified=True)
+    ),
 ) -> dict:
     """Rotate the JWT signing secret. Flushing semantics:
 
@@ -416,24 +516,19 @@ async def rotate_token(
     * Existing in-flight tokens signed with the old secret are
       rejected on the next request that consults is_jti_revoked().
 
-    Requires the caller to hold a valid (un-revoked) bearer token
-    — anonymous callers cannot rotate. This mirrors the revoke
-    endpoint's auth model.
+    Requires a valid, un-revoked approver JWT. Rotation is deliberately
+    fail-closed outside the tested single-process development topology;
+    process-local settings cannot converge across API processes.
     """
-    auth = request.headers.get("authorization") or request.headers.get("Authorization")
-    if not auth or not auth.lower().startswith("bearer "):
-        raise HTTPException(status_code=401, detail="missing Bearer token")
-    # No body-level confirm gate (the gate is "you must hold a valid
-    # token signed with the CURRENT primary secret"). The endpoint
-    # is intentionally operator-only — production cron never has a
-    # bearer token in headers, so the operator's manual call is the
-    # only path that can trigger it.
     from backend.app.auth import rotate_jwt_secrets
 
-    flushed = await rotate_jwt_secrets(
-        new_primary=payload.new_secret,
-        old_secrets=payload.old_secrets,
-    )
+    try:
+        flushed = await rotate_jwt_secrets(
+            new_primary=payload.new_secret,
+            old_secrets=payload.old_secrets,
+        )
+    except RuntimeError:
+        raise HTTPException(status_code=503, detail="rotation_unavailable") from None
     return {"rotated": True, "flushed": flushed}
 
 
@@ -456,7 +551,7 @@ async def csrf_token(request: Request) -> dict:
         )
     try:
         token, expires_at = mint_csrf_token(origin)
-    except RuntimeError as exc:
+    except RuntimeError:
         # CSRF enabled but no secret — operator misconfiguration
-        raise HTTPException(status_code=500, detail=str(exc))
+        raise HTTPException(status_code=500, detail="csrf_unavailable") from None
     return {"token": token, "expires_at": expires_at, "ttl_seconds": CSRF_TTL_SECONDS}

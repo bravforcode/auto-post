@@ -4,13 +4,220 @@ import hashlib
 import json
 import logging
 import re
-from decimal import Decimal
 from typing import Any
 
 from backend.app.ai.client import AIClient
 from backend.app.ai.models import ChatMessage, MessageRole
+from backend.app.config import is_multi_tenant_mode
+from backend.app.tenant import require_task_tenant
 
 logger = logging.getLogger(__name__)
+
+_PERSISTED_ERROR_CODES = {
+    "operation_failed",
+    "dispatch_failed",
+    "service_unavailable",
+    "operation_timeout",
+    "generation_failed",
+    "invalid_ai_response",
+    "invalid_analysis_result",
+    "analysis_failed",
+    "cleanup_failed",
+    "provider_rejected",
+    "publish_failed",
+    "ai_budget_exceeded",
+    "ai_cost_guard_unavailable",
+    "tenant_access_denied",
+}
+_URL_RE = re.compile(r"(?i)\b(?:https?|redis|postgres(?:ql)?|amqps?)://[^\s]+")
+_CREDENTIAL_RE = re.compile(
+    r"(?i)(?P<key>\b(?:authorization|password|passwd|secret|token|api[\s_-]?key|dsn)\b)"
+    r"\s*[\"']?\s*[:=]\s*[\"']?[^,;}\]\r\n]+"
+)
+_LONG_MATERIAL_RE = re.compile(r"\b[A-Za-z0-9_./+=:-]{32,}\b")
+_RECEIPT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,254}")
+_RECEIPT_ID_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-"
+    r"[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"
+)
+_RECEIPT_ID_NUMERIC_RE = re.compile(r"[0-9]+(?:_[0-9]+)?")
+
+
+class PartialGenerationError(RuntimeError):
+    """Raised when any article section fails to generate."""
+
+
+def _redact_text(value: Any, *, max_length: int) -> str:
+    """Redact credential-shaped material before bounded persistence/logging."""
+    detail = str(value)
+    detail = _URL_RE.sub("[redacted-url]", detail)
+    detail = _CREDENTIAL_RE.sub(
+        lambda match: f"{match.group('key')}=[redacted]",
+        detail,
+    )
+    detail = _LONG_MATERIAL_RE.sub("[redacted-material]", detail)
+    detail = " ".join(detail.split())
+    return detail[:max(1, max_length)]
+
+
+def sanitize_receipt_id(value: Any, *, max_length: int = 255) -> str | None:
+    """Return a bounded, structurally safe provider receipt ID.
+
+    Receipt IDs cross both task-result and durable-model boundaries.  They
+    are therefore accepted only as canonical ASCII identifiers, never URLs,
+    credential-shaped material, whitespace/control text, or opaque material
+    that the normal persistence redactor would collapse.  Numeric provider
+    IDs, common numeric composite IDs, and UUID receipts remain supported.
+    """
+    if value is None or isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    if isinstance(value, str) and value != value.strip():
+        return None
+    candidate = str(value)
+    if not candidate or len(candidate) > max_length or not candidate.isascii():
+        return None
+    if _RECEIPT_ID_RE.fullmatch(candidate) is None:
+        return None
+    lowered = candidate.lower()
+    if lowered.startswith(("http:", "https:", "redis:", "postgres:", "amqp:")):
+        return None
+    if any(
+        marker in lowered
+        for marker in (
+            "authorization",
+            "bearer",
+            "password",
+            "passwd",
+            "secret",
+            "token",
+            "api_key",
+            "apikey",
+            "dsn",
+        )
+    ):
+        return None
+    if _redact_text(candidate, max_length=max_length) != candidate and not (
+        _RECEIPT_ID_UUID_RE.fullmatch(candidate)
+        or _RECEIPT_ID_NUMERIC_RE.fullmatch(candidate)
+    ):
+        return None
+    return candidate
+
+
+def redact_exception_detail(exc: BaseException) -> str:
+    """Return bounded log detail with URLs, credentials, and token material removed."""
+    return _redact_text(f"{type(exc).__name__}: {exc}", max_length=256)
+
+
+def sanitize_audit_note(value: Any, *, max_length: int = 400) -> str | None:
+    """Bound and redact human/operator notes at the audit write boundary."""
+    if value is None:
+        return None
+    note = _redact_text(value, max_length=max_length)
+    return note or None
+
+
+def sanitize_persisted_payload(value: Any, *, depth: int = 0) -> Any:
+    """Keep persisted telemetry bounded and free of raw credential material."""
+    if depth >= 3:
+        return "[redacted-depth]"
+    if isinstance(value, dict):
+        return {
+            str(key)[:100]: sanitize_persisted_payload(item, depth=depth + 1)
+            for key, item in list(value.items())[:64]
+        }
+    if isinstance(value, list):
+        return [sanitize_persisted_payload(item, depth=depth + 1) for item in value[:64]]
+    if isinstance(value, tuple):
+        return [sanitize_persisted_payload(item, depth=depth + 1) for item in value[:64]]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return _redact_text(value, max_length=512) if isinstance(value, str) else value
+    return _redact_text(value, max_length=256)
+
+
+def sanitize_persisted_error(
+    exc: BaseException,
+    *,
+    default_code: str = "operation_failed",
+) -> str:
+    """Map failures to a short stable DB code; never persist exception text."""
+    code = default_code if default_code in _PERSISTED_ERROR_CODES else "operation_failed"
+    name = type(exc).__name__.lower()
+    message = str(exc).lower()
+    if "redis" in name or "broker" in message or "celery" in message:
+        return "dispatch_failed"
+    if "timeout" in name or "timed out" in message:
+        return "operation_timeout"
+    if "costcap" in name or "daily cap" in message:
+        return "ai_budget_exceeded"
+    if "costguard" in name or "cost enforcement" in message:
+        return "ai_cost_guard_unavailable"
+    if "json" in name or "json" in message:
+        return "invalid_ai_response"
+    if "analysis" in name or "worker" in name:
+        return "analysis_failed"
+    if "cleanup" in name:
+        return "cleanup_failed"
+    if "provider" in name:
+        return "provider_rejected"
+    if "permission" in name or "tenant" in message and "isolat" in message:
+        return "tenant_access_denied"
+    return code
+
+
+def sanitize_persisted_error_text(
+    value: Any,
+    *,
+    default_code: str = "operation_failed",
+) -> str:
+    """Convert untrusted text into a stable persisted error category."""
+    if isinstance(value, str) and value in _PERSISTED_ERROR_CODES:
+        return value
+    return default_code if default_code in _PERSISTED_ERROR_CODES else "operation_failed"
+
+
+def safe_exception_summary(
+    exc: BaseException,
+    *,
+    default_code: str = "operation_failed",
+) -> str:
+    """Return only a bounded, stable category for task-boundary reporting."""
+    return sanitize_persisted_error(exc, default_code=default_code)
+
+
+def sanitized_retry_exception(
+    exc: BaseException,
+    *,
+    default_code: str = "operation_failed",
+) -> RuntimeError:
+    """Create a retry exception that cannot carry provider/error text."""
+    return RuntimeError(safe_exception_summary(exc, default_code=default_code))
+
+
+def sanitized_task_exception(
+    exc: BaseException,
+    *,
+    default_code: str = "operation_failed",
+) -> Exception:
+    """Create a safe exception for a Celery result boundary.
+
+    A task may need to preserve a known exception subclass so its wrapper can
+    choose retry semantics.  The replacement is constructed only from the
+    stable category; if that subclass cannot safely accept one string, a plain
+    ``RuntimeError`` is used.  Callers must raise it ``from None`` so the
+    original traceback/message cannot become part of the serialized result.
+    """
+    safe_code = safe_exception_summary(exc, default_code=default_code)
+    exception_type = type(exc)
+    try:
+        candidate = exception_type(safe_code)
+    except Exception:
+        candidate = RuntimeError(safe_code)
+    if not isinstance(candidate, Exception) or str(candidate) != safe_code:
+        candidate = RuntimeError(safe_code)
+    candidate.__traceback__ = None
+    candidate.__cause__ = None
+    return candidate
 
 # ---------------------------------------------------------------------------
 # Prompt templates v1 — source of truth for scripts/seed_prompt_versions.py.
@@ -122,7 +329,10 @@ async def get_active_prompt(task_name: str, fallback: str) -> str:
             return row.template
         _warn_prompt_fallback(task_name, "no rows in prompt_versions")
     except Exception as exc:
-        _warn_prompt_fallback(task_name, f"table unavailable: {exc}")
+        _warn_prompt_fallback(
+            task_name,
+            f"table unavailable: {redact_exception_detail(exc)}",
+        )
     return fallback
 
 
@@ -132,7 +342,10 @@ def _format_template(template: str, fallback: str, **kwargs: Any) -> str:
     try:
         return template.format(**kwargs)
     except (KeyError, IndexError, ValueError) as exc:
-        logger.warning("prompt_versions: broken template (%s) — using v1", exc)
+        logger.warning(
+            "prompt_versions: broken template (%s) — using v1",
+            redact_exception_detail(exc),
+        )
         return fallback.format(**kwargs)
 
 # ---------------------------------------------------------------------------
@@ -217,6 +430,7 @@ async def generate_article_outline(
     language: str,
     content_type: str = "article",
     word_count: int = 2000,
+    tenant_id: str | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Generate a structured article outline using the AI client.
 
@@ -253,6 +467,7 @@ async def generate_article_outline(
         temperature=0.75,
         max_tokens=4000,
         task_type="analysis",
+        tenant_id=tenant_id,
     )
 
     raw = result.get("content", "")
@@ -271,6 +486,7 @@ async def write_article_section(
     site: str,
     lsi_keywords: list[str],
     usage_sink: list[dict[str, Any]] | None = None,
+    tenant_id: str | None = None,
 ) -> str:
     """Write a single article section using the AI client.
 
@@ -307,6 +523,7 @@ async def write_article_section(
         temperature=0.7,
         max_tokens=3000,
         task_type="chat",
+        tenant_id=tenant_id,
     )
 
     if usage_sink is not None:
@@ -320,6 +537,7 @@ async def generate_full_article(
     language: str = "en",
     content_type: str = "article",
     word_count: int = 2000,
+    tenant_id: str | None = None,
 ) -> dict[str, Any]:
     """Full pipeline: outline → parallel sections → assemble → affiliate inject.
 
@@ -338,6 +556,7 @@ async def generate_full_article(
     outline, outline_usage = await generate_article_outline(
         keyword=keyword, site=site, language=language,
         content_type=content_type, word_count=word_count,
+        tenant_id=tenant_id,
     )
     prompt_tokens = _tok(outline_usage, "prompt_tokens")
     completion_tokens = _tok(outline_usage, "completion_tokens")
@@ -359,6 +578,7 @@ async def generate_full_article(
                 site=site,
                 lsi_keywords=lsi_keywords,
                 usage_sink=section_usage,
+                tenant_id=tenant_id,
             )
         )
 
@@ -368,13 +588,20 @@ async def generate_full_article(
         prompt_tokens += _tok(usage, "prompt_tokens")
         completion_tokens += _tok(usage, "completion_tokens")
 
+    failed_sections = [
+        section.get("heading", "unknown")
+        for section, result in zip(sections, section_results)
+        if isinstance(result, Exception)
+    ]
+    if failed_sections:
+        raise PartialGenerationError("one or more article sections failed")
+
     # Step 3: Assemble
     assembled_sections = []
-    for i, (section, result) in enumerate(zip(sections, section_results)):
-        if isinstance(result, Exception):
-            content = f"<!-- Section generation failed: {section['heading']} -->\n"
-        else:
-            content = result
+    for section, result in zip(sections, section_results):
+        if not isinstance(result, str):
+            raise PartialGenerationError("one or more article sections failed")
+        content = result
 
         if section.get("type") == "intro":
             assembled_sections.append(content)
@@ -393,7 +620,12 @@ async def generate_full_article(
 
     # Step 5: Affiliate injection (best-effort, no DB dependency at generation time)
     affiliate_suggestions = outline.get("affiliate_opportunities", [])
-    full_content = await inject_affiliate_links(full_content, site, affiliate_suggestions)
+    full_content = await inject_affiliate_links(
+        full_content,
+        site,
+        affiliate_suggestions,
+        tenant_id=tenant_id,
+    )
 
     actual_word_count = len(full_content.split())
 
@@ -420,6 +652,7 @@ async def inject_affiliate_links(
     site: str,
     suggested_programs: list[str] | None = None,
     max_injections: int = 3,
+    tenant_id: str | None = None,
 ) -> str:
     """Inject affiliate CTAs by querying the AffiliateProgram table.
 
@@ -435,12 +668,15 @@ async def inject_affiliate_links(
     from backend.models.content_engine import AffiliateProgram
     from sqlalchemy import select
 
+    resolved_tenant = require_task_tenant(tenant_id)
     async with AsyncSessionLocal() as session:
         stmt = select(AffiliateProgram).where(
             AffiliateProgram.status == "active"
         )
         if site:
             stmt = stmt.where(AffiliateProgram.site == site)
+        if is_multi_tenant_mode():
+            stmt = stmt.where(AffiliateProgram.tenant_id == resolved_tenant)
         result = await session.execute(stmt)
         programs = result.scalars().all()
 

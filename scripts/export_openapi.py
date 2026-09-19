@@ -24,9 +24,8 @@ sys.path.insert(0, str(ROOT))
 _TMP_DIR = tempfile.mkdtemp(prefix="autopost_openapi_")
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TMP_DIR}/openapi.db"
 os.environ.setdefault("ENV", "development")
-os.environ.pop("JWT_SECRET", None)  # open mode: import works without secrets
-
-ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("TENANT_MODE", "single")
+os.environ.pop("JWT_SECRET", None)  # documented development open mode
 
 from backend.main import app  # noqa: E402
 
@@ -38,6 +37,15 @@ def _auth_label(route) -> str:
     - get_current_user_from_token   -> "any authenticated role"
     - require_role(...) guard       -> the captured role tuple
     """
+    manual_labels = {
+        "/api/v1/auth/logout": "any authenticated role",
+        "/api/v1/auth/revoke": "any authenticated role",
+        "/api/v1/auth/rotate": "role: approver",
+    }
+    manual_label = manual_labels.get(getattr(route, "path", ""))
+    if manual_label:
+        return manual_label
+
     roles: list[tuple] = []
     has_user_dep = False
 
@@ -122,15 +130,19 @@ def generate_api_md(spec: dict) -> str:
     lines.append("")
     lines.append("## Authentication")
     lines.append("")
-    lines.append("JWT Bearer tokens (`Authorization: Bearer <token>`), roles `viewer` / `editor` / `approver`.")
+    lines.append("JWT Bearer tokens use `Authorization: Bearer <token>` and carry one of the verified roles `viewer`, `editor`, or `approver`.")
     lines.append("")
     lines.append("| Mode | Condition | Behavior |")
     lines.append("|---|---|---|")
-    lines.append("| **Open (dev)** | `JWT_SECRET` empty **and** `ENV=development` | Every request acts as `approver` (`dev@local`). Loud warning at boot. |")
-    lines.append("| **Strict** | `JWT_SECRET` set | Bearer JWT required; role from token claim; `POST /api/v1/auth/token` returns 403 (identity lives upstream). |")
-    lines.append("| **Refused** | `ENV=production` without `JWT_SECRET` | App refuses to boot (fail-closed). |")
+    lines.append("| **Open (dev only)** | `ENV=development`, `TENANT_MODE=single`, and `JWT_SECRET` empty | Every request acts as `approver` (`dev@local`). Loud warning at boot. |")
+    lines.append("| **Strict** | Valid raw `JWT_SECRET` or `JWT_SECRET_FILE` | Bearer JWT required; verified role and tenant claims apply. |")
+    lines.append("| **Refused** | Non-development, multi-tenant, or invalid non-empty secret configuration | Startup and token decoding fail closed. |")
     lines.append("")
-    lines.append("Read-only endpoints below marked **public** carry no auth dependency at all — they work in every mode.")
+    lines.append("JWT secrets must be at least 32 UTF-8 bytes and printable ASCII only. Whitespace, controls, format characters, commas, separator/confusable material, and ambiguous segments are rejected; file-backed content is never trimmed.")
+    lines.append("")
+    lines.append("`TENANT_MODE=single` preserves the documented NULL-tenant compatibility namespace. `TENANT_MODE=multi` requires a verified tenant claim for every scoped read, insert, queue task, and AI cost guard. `ENABLE_TENANT_SCOPING` is deprecated development compatibility input and cannot replace explicit staging/production mode; multi-tenant system maintenance additionally requires `DEFAULT_TENANT_ID`.")
+    lines.append("")
+    lines.append("Only routes with no authentication dependency are labeled **public**. The keyword collection and detail reads require an authenticated viewer, editor, or approver and remain tenant-scoped.")
     lines.append("")
     lines.append("## Conventions")
     lines.append("")

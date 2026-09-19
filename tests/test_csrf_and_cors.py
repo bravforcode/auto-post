@@ -31,7 +31,7 @@ async def csrf_client(monkeypatch):
     # tests in the same file.
     monkeypatch.setenv("CSRF_ENABLED", "true")
     monkeypatch.setenv("CSRF_SECRET", secret)
-    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret")
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-0123456789abcdef")
     # CORS: explicit localhost + 127.0.0.1 — never "*" when JWT_SECRET set.
     monkeypatch.setenv(
         "CORS_ORIGINS", "http://localhost:5175,http://127.0.0.1:5175"
@@ -117,7 +117,7 @@ async def test_cors_origins_not_wildcard_when_jwt_secret_set(monkeypatch):
     from backend.app import config as cfg
     from backend.main import _resolve_cors_origins
     cfg.settings = _make_settings(
-        jwt_secret="some-secret",
+        jwt_secret="some-secret-0123456789abcdef0123456789",
         env="production",
         cors_origins="",
     )
@@ -145,7 +145,7 @@ async def test_cors_origins_explicit_passes_through(monkeypatch):
     from backend.app import config as cfg
     from backend.main import _resolve_cors_origins
     cfg.settings = _make_settings(
-        jwt_secret="some-secret",
+        jwt_secret="some-secret-0123456789abcdef0123456789",
         env="production",
         cors_origins="https://app.example.com,https://admin.example.com",
     )

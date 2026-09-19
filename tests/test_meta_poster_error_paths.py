@@ -317,3 +317,81 @@ def test_post_to_page_surfaces_5xx(monkeypatch):
     assert result.get("http_status") == 500 or "500" in str(result), (
         f"post_to_page must surface 5xx; got: {result!r}"
     )
+
+
+def test_ad_build_rejects_budget_above_configured_cap_before_http(monkeypatch):
+    """A typo in the spend amount must fail closed before campaign creation."""
+    monkeypatch.setenv("META_ACCESS_TOKEN", "ok")
+    monkeypatch.setenv("META_AD_ACCOUNT_ID", "act_123")
+    monkeypatch.setenv("META_DAILY_BUDGET", "50000")
+    monkeypatch.setenv("META_DAILY_BUDGET_MAX", "30000")
+    called = {"n": 0}
+
+    def _sentinel(*args, **kwargs):
+        called["n"] += 1
+        raise AssertionError("budget validation must happen before HTTP")
+
+    import httpx as _httpx
+
+    monkeypatch.setattr(_httpx, "post", _sentinel)
+    from automation.meta_poster import build_ad_campaign
+
+    result = build_ad_campaign(dry_run=False)
+    assert result["ok"] is False
+    assert result.get("category") == "input"
+    assert "budget" in result.get("reason", "").lower()
+    assert called["n"] == 0
+
+
+def test_ad_build_uses_configured_budget(monkeypatch):
+    """The bounded budget is the amount sent to the ad-set API."""
+    monkeypatch.setenv("META_ACCESS_TOKEN", "ok")
+    monkeypatch.setenv("META_AD_ACCOUNT_ID", "act_123")
+    monkeypatch.setenv("META_DAILY_BUDGET", "1200")
+    monkeypatch.setenv("META_DAILY_BUDGET_MAX", "30000")
+    calls: list[dict] = []
+
+    def _fake_post(url, **kwargs):
+        calls.append({"url": url, "params": kwargs.get("params", {})})
+        ids = {
+            "/campaigns": "camp_1",
+            "/adsets": "adset_1",
+            "/adcreatives": "creative_1",
+            "/ads": "ad_1",
+        }
+        for suffix, value in ids.items():
+            if url.endswith(suffix):
+                return _canned_response(url, kwargs, body={"id": value})
+        return _canned_response(url, kwargs, body={"id": "fallback"})
+
+    import httpx as _httpx
+
+    monkeypatch.setattr(_httpx, "post", _fake_post)
+    from automation.meta_poster import build_ad_campaign
+
+    result = build_ad_campaign(dry_run=False)
+    assert result["ok"] is True
+    adset = next(call for call in calls if call["url"].endswith("/adsets"))
+    assert adset["params"]["daily_budget"] == 1200
+
+
+def test_ad_build_dry_run_never_calls_meta(monkeypatch):
+    """A paused preview must not create a remote campaign resource."""
+    monkeypatch.setenv("META_ACCESS_TOKEN", "configured-for-preview")
+    monkeypatch.setenv("META_AD_ACCOUNT_ID", "act_123")
+    monkeypatch.setenv("META_DAILY_BUDGET", "1200")
+    monkeypatch.setenv("META_DAILY_BUDGET_MAX", "30000")
+
+    import httpx as _httpx
+
+    monkeypatch.setattr(
+        _httpx,
+        "post",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("dry-run contacted Meta")),
+    )
+    from automation.meta_poster import build_ad_campaign
+
+    result = build_ad_campaign(dry_run=True)
+    assert result["ok"] is True
+    assert result["dry_run"] is True
+    assert result["daily_budget"] == 1200

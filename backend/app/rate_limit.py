@@ -6,14 +6,45 @@ Why a module: slowapi.Limiter reads the key from the request via
 instance across the app — creating one per router means three independent
 counters that an attacker can round-robin through.
 """
+import ipaddress
 import logging
 import os
+from collections.abc import Callable, Iterable
+from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from slowapi import Limiter
-from slowapi.util import get_remote_address
+from slowapi.middleware import SlowAPIMiddleware, _should_exempt, sync_check_limits
+from starlette.routing import Match
 
 logger = logging.getLogger(__name__)
+
+
+def _trusted_proxy_networks() -> tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]:
+    values = [item.strip() for item in os.getenv("TRUSTED_PROXY_NETWORKS", "").split(",") if item.strip()]
+    networks: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = []
+    for value in values:
+        try:
+            networks.append(ipaddress.ip_network(value, strict=False))
+        except ValueError:
+            logger.error("rate_limit: ignoring invalid TRUSTED_PROXY_NETWORKS entry")
+    return tuple(networks)
+
+
+def _client_address(request: Request) -> str:
+    """Use Caddy's overwritten client header only across a trusted subnet."""
+    peer = getattr(getattr(request, "client", None), "host", None) or "unknown"
+    try:
+        peer_ip = ipaddress.ip_address(peer)
+    except ValueError:
+        return str(peer)
+    if any(peer_ip in network for network in _trusted_proxy_networks()):
+        forwarded = request.headers.get("x-auto-post-client-ip", "").strip()
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
+    return str(peer_ip)
 
 # In-memory storage is the default and is per-process. For multi-worker
 # production (gunicorn -w N) swap to ``storage_uri="redis://..."``.
@@ -23,55 +54,20 @@ logger = logging.getLogger(__name__)
 # Resolution order:
 #   1. RATE_LIMIT_STORAGE_URI (explicit, operator can force memory://)
 #   2. REDIS_URL / CELERY_BROKER_URL (derived, uses DB 2)
-#   3. settings.redis_url (fallback, respects Settings)
-#   4. memory://
-def _resolve_storage_uri() -> str:
-    explicit = os.getenv("RATE_LIMIT_STORAGE_URI")
-    if explicit:
-        return explicit
-    # Try REDIS_URL first, then CELERY_BROKER_URL
-    for env_key in ("REDIS_URL", "CELERY_BROKER_URL"):
-        url = os.getenv(env_key)
-        if url and url.startswith("redis"):
-            # Use DB 2 for the limiter to avoid colliding with broker DB 1
-            from urllib.parse import urlparse, urlunparse
-
-            try:
-                p = urlparse(url)
-                # Keep scheme+netloc, force path /2
-                return urlunparse((p.scheme, p.netloc, "/2", "", "", ""))
-            except Exception:
-                return url
-    # Fall back to Settings.redis_url (may be the default 6379/0)
-    try:
-        from backend.app.config import settings as _s
-
-        if _s.redis_url and _s.redis_url.startswith("redis"):
-            from urllib.parse import urlparse, urlunparse
-
-            p = urlparse(_s.redis_url)
-            return urlunparse((p.scheme, p.netloc, "/2", "", "", ""))
-    except Exception:
-        pass
-    return "memory://"
-
-
-_storage = _resolve_storage_uri()
-
-# Loud warnings when the resolved storage is sub-optimal for
-# production. The operator grep target is "rate_limit" so a
-# kubectl logs ... | grep rate_limit surfaces these immediately.
-if _storage == "memory://":
+#   3. memory:// in development/test
+#
+# A Settings default of redis://localhost is deliberately not treated as an
+# opt-in outside production. Otherwise a clean test/dev checkout spends every
+# write request trying a Redis daemon that may not exist. Production Compose
+# passes REDIS_URL explicitly and therefore never takes the memory path.
+def _warn_memory_storage() -> None:
+    """Emit the degraded-storage warning whenever memory:// is selected."""
     logger.warning(
         "rate_limit: storage_uri=memory:// — counter is per-process. "
         "An attacker (or a misconfigured multi-worker deploy) can round-"
         "robin requests across workers to bypass the cap. Set "
         "RATE_LIMIT_STORAGE_URI=redis://... to enforce the cap cluster-wide."
     )
-    # Multi-worker detector. UVICORN_WORKERS is the conventional env
-    # var for `gunicorn -w N` / `uvicorn --workers N`. We also peek
-    # at WEB_CONCURRENCY (Heroku) and the operator-known gunicorn
-    # flag.
     try:
         n_workers = int(
             os.getenv("UVICORN_WORKERS")
@@ -89,9 +85,49 @@ if _storage == "memory://":
             n_workers,
         )
 
+
+def _resolve_storage_uri() -> str:
+    from backend.app.config import get_settings, normalize_environment
+
+    environment = normalize_environment(get_settings().env)
+    explicit = os.getenv("RATE_LIMIT_STORAGE_URI")
+    if explicit:
+        if explicit == "memory://":
+            if environment in {"staging", "production"}:
+                raise RuntimeError(
+                    f"ENV={environment} requires an explicit Redis-backed rate limiter"
+                )
+            _warn_memory_storage()
+        return explicit
+    # Try REDIS_URL first, then CELERY_BROKER_URL
+    for env_key in ("REDIS_URL", "CELERY_BROKER_URL"):
+        url = os.getenv(env_key)
+        if url and url.startswith("redis"):
+            # Use DB 2 for the limiter to avoid colliding with broker DB 1
+            from urllib.parse import urlparse, urlunparse
+
+            try:
+                p = urlparse(url)
+                # Keep scheme+netloc, force path /2
+                return urlunparse((p.scheme, p.netloc, "/2", "", "", ""))
+            except Exception:
+                return url
+    if environment in {"staging", "production"}:
+        raise RuntimeError(
+            f"ENV={environment} requires an explicit Redis-backed rate limiter; "
+            "set REDIS_URL, CELERY_BROKER_URL, or RATE_LIMIT_STORAGE_URI"
+        )
+    _warn_memory_storage()
+    return "memory://"
+
+
+_storage = _resolve_storage_uri()
+
 limiter = Limiter(
-    key_func=get_remote_address,
-    default_limits=["200/minute"],
+    key_func=_client_address,
+    # Application limits use the "global" scope in SlowAPI, so callers cannot
+    # bypass the API-wide burst ceiling by alternating endpoint paths.
+    application_limits=["200/minute"],
     storage_uri=_storage,
     # headers_enabled requires every wrapped endpoint to take a
     # `response: Response` parameter (slowapi mutates it in-place to add
@@ -101,6 +137,63 @@ limiter = Limiter(
     # response-header injection and rely on the 429 status code alone.
     headers_enabled=False,
 )
+
+def _find_fastapi_route_handler(
+    routes: Iterable[Any], scope: dict[str, Any]
+) -> Callable[..., Any] | None:
+    """Find a handler through FastAPI's included-router route contexts.
+
+    FastAPI's newer included-router implementation keeps mounted routes behind
+    effective_route_contexts. SlowAPI's stock resolver only checks the
+    top-level route list, so it treats every included API route as exempt.
+    Duck typing keeps this compatible with older FastAPI route objects too.
+    """
+    handler: Callable[..., Any] | None = None
+    for route in routes:
+        contexts = getattr(route, "effective_route_contexts", None)
+        if callable(contexts):
+            for context in contexts():
+                match, _ = context.matches(scope)
+                if match == Match.FULL:
+                    endpoint = getattr(
+                        getattr(context, "original_route", None), "endpoint", None
+                    )
+                    if callable(endpoint):
+                        handler = endpoint
+        match, _ = route.matches(scope)
+        if match == Match.FULL:
+            endpoint = getattr(route, "endpoint", None)
+            if callable(endpoint):
+                handler = endpoint
+    return handler
+
+
+class FastAPICompatibleSlowAPIMiddleware(SlowAPIMiddleware):
+    """SlowAPI middleware with included-router support for current FastAPI."""
+
+    async def dispatch(self, request: Request, call_next):  # type: ignore[no-untyped-def]
+        app = request.app
+        active_limiter = app.state.limiter
+        if not active_limiter.enabled:
+            return await call_next(request)
+
+        handler = _find_fastapi_route_handler(app.routes, request.scope)
+        if _should_exempt(active_limiter, handler):
+            return await call_next(request)
+
+        error_response, should_inject_headers = sync_check_limits(
+            active_limiter, request, handler, app
+        )
+        if error_response is not None:
+            return error_response
+
+        response = await call_next(request)
+        if should_inject_headers:
+            response = active_limiter._inject_headers(
+                response, request.state.view_rate_limit
+            )
+        return response
+
 
 # Per-route limit constants — referenced from routers so a future change
 # updates the policy in one place.
@@ -118,8 +211,8 @@ def apply_limits(router: APIRouter, path_to_limit: dict[str, str]) -> None:
     can decorate routes already declared with ``@router.post(...)`` without
     changing the call site.
 
-    Only POST/PUT/PATCH/DELETE methods are decorated — GET routes stay
-    unlimited.
+    Only POST/PUT/PATCH/DELETE methods receive the stricter per-route
+    decorator. GET routes remain under the shared application limiter bucket.
     """
     # Normalise keys: accept both "/foo" and "/content/foo" — match by suffix.
     norm_targets: list[tuple[str, str, str]] = []  # (suffix, method, limit)
@@ -139,4 +232,3 @@ def apply_limits(router: APIRouter, path_to_limit: dict[str, str]) -> None:
                 wrapped = limiter.limit(lim)(route.endpoint)
                 route.endpoint = wrapped
                 break
-

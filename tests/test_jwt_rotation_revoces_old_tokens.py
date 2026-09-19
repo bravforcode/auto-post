@@ -27,11 +27,12 @@ def test_rotate_jwt_secret_rejects_old_tokens(monkeypatch):
     from backend.app import auth as auth_mod
     from backend.app import config as cfg
 
-    secret_old = "test-old-secret-32-chars-long-okay"
-    secret_new = "test-new-secret-32-chars-long-okay"
+    secret_old = "test-old-secret-0123456789abcdef0123456789"
+    secret_new = "test-new-secret-0123456789abcdef0123456789"
 
     cfg.settings = cfg.Settings(_env_file=None, jwt_secret=secret_old, env="development")
     auth_mod.settings = cfg.settings
+    cfg.settings.jwt_rotation_single_process_confirmed = True
     auth_mod.clear_revoked_memory_for_tests()
 
     # Mint a token under the old secret.
@@ -43,6 +44,7 @@ def test_rotate_jwt_secret_rejects_old_tokens(monkeypatch):
     # locally-tracked jti with TTL = remaining token lifetime.
     cfg.settings = cfg.Settings(_env_file=None, jwt_secret=secret_new, env="development")
     auth_mod.settings = cfg.settings
+    cfg.settings.jwt_rotation_single_process_confirmed = True
     asyncio.run(auth_mod.rotate_jwt_secrets(secret_new))
 
     # The old token must now reject. Because rotate_jwt_secrets
@@ -60,11 +62,12 @@ def test_rotate_jwt_secret_keeps_new_tokens_valid(monkeypatch):
     from backend.app import auth as auth_mod
     from backend.app import config as cfg
 
-    cfg.settings = cfg.Settings(_env_file=None, jwt_secret="secret-A-32-chars-long-okay", env="development")
+    cfg.settings = cfg.Settings(_env_file=None, jwt_secret="secret-A-0123456789abcdef0123456789", env="development")
     auth_mod.settings = cfg.settings
+    cfg.settings.jwt_rotation_single_process_confirmed = True
     auth_mod.clear_revoked_memory_for_tests()
 
-    asyncio.run(auth_mod.rotate_jwt_secrets("secret-B-32-chars-long-okay"))
+    asyncio.run(auth_mod.rotate_jwt_secrets("secret-B-0123456789abcdef0123456789"))
     token = auth_mod.create_access_token("u@x", "approver")
     claims = auth_mod.decode_token(token)
     assert claims["sub"] == "u@x"
@@ -76,11 +79,12 @@ def test_rotate_jwt_secret_idempotent(monkeypatch):
     from backend.app import auth as auth_mod
     from backend.app import config as cfg
 
-    cfg.settings = cfg.Settings(_env_file=None, jwt_secret="secret-X-32-chars-long-okay", env="development")
+    cfg.settings = cfg.Settings(_env_file=None, jwt_secret="secret-X-0123456789abcdef0123456789", env="development")
     auth_mod.settings = cfg.settings
+    cfg.settings.jwt_rotation_single_process_confirmed = True
     auth_mod.clear_revoked_memory_for_tests()
 
-    asyncio.run(auth_mod.rotate_jwt_secrets("secret-X-32-chars-long-okay"))
-    asyncio.run(auth_mod.rotate_jwt_secrets("secret-X-32-chars-long-okay"))
+    asyncio.run(auth_mod.rotate_jwt_secrets("secret-X-0123456789abcdef0123456789"))
+    asyncio.run(auth_mod.rotate_jwt_secrets("secret-X-0123456789abcdef0123456789"))
     token = auth_mod.create_access_token("u@x", "approver")
     assert auth_mod.decode_token(token)["sub"] == "u@x"

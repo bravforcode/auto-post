@@ -4,9 +4,13 @@ Daily pipeline orchestrator.
 Run automatically by GitHub Actions (.github/workflows/free-pipeline.yml).
 Steps:
   1. Generate content (template — $0; --ai uses OpenAI if key present)
-  2. If META_PAGE_TOKEN is set: post the first FB item to the page
-  3. Build a Meta ad campaign in DRY-RUN (PAUSED) — never spends money
+  2. Preview the first FB item unless explicit live confirmation is supplied
+  3. Preview a paused Meta ad campaign unless explicit live confirmation is supplied
   4. Report what happened
+
+Live child commands require ``--live --yes`` (or the dedicated confirmation
+environment variable). A default or scheduled invocation never posts or spends
+money.
 
 The actual work lives in `run_once(generation_fn, poster_fn, ads_fn)` so
 tests can inject fakes without crossing the subprocess boundary. The
@@ -25,6 +29,12 @@ from pathlib import Path
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parent.parent
+_LIVE_OVERRIDE: bool | None = None
+
+
+def _live_confirmation_allowed() -> bool:
+    """Return whether this invocation explicitly opted into live children."""
+    return _LIVE_OVERRIDE is True or os.environ.get("RUN_DAILY_CONFIRM_LIVE") == "1"
 
 # File lock path. Created under ROOT so it lives next to the
 # generated content (one lock per repo, one per host).
@@ -146,16 +156,21 @@ def _read_newest() -> dict | None:
 
 
 def _cli_post(body: str) -> int:
+    command = [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--post", body]
+    command.extend(["--live", "--yes"] if _live_confirmation_allowed() else ["--dry-run"])
     rc, out = _subprocess_call(
-        [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--post", body]
+        command
     )
     print("AUTO-POST:", out.strip()[:400])
     return rc
 
 
 def _cli_ads() -> int:
+    command = [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--ads"]
+    if _live_confirmation_allowed():
+        command.extend(["--live", "--yes"])
     rc, out = _subprocess_call(
-        [sys.executable, str(ROOT / "automation" / "meta_poster.py"), "--ads"]
+        command
     )
     print("ADS:", out.strip()[:400])
     return rc
@@ -212,8 +227,29 @@ def run_once(
     return 0
 
 
-def main() -> int:
-    return run_once()
+def main(argv: list[str] | None = None) -> int:
+    """Run the daily pipeline; live children require an explicit opt-in."""
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Generate and safely stage daily social content")
+    parser.add_argument("--live", action="store_true", help="allow live Facebook posts and active ads")
+    parser.add_argument("--yes", action="store_true", help="confirm the --live side effects")
+    args = parser.parse_args(argv)
+    if args.live and not args.yes and os.environ.get("RUN_DAILY_CONFIRM_LIVE") != "1":
+        print(
+            "REFUSED: --live requires --yes or RUN_DAILY_CONFIRM_LIVE=1. "
+            "Default run is dry-run for posts and paused ads.",
+            file=sys.stderr,
+        )
+        return 2
+
+    global _LIVE_OVERRIDE
+    previous = _LIVE_OVERRIDE
+    _LIVE_OVERRIDE = bool(args.live and (args.yes or os.environ.get("RUN_DAILY_CONFIRM_LIVE") == "1"))
+    try:
+        return run_once()
+    finally:
+        _LIVE_OVERRIDE = previous
 
 
 if __name__ == "__main__":

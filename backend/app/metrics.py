@@ -41,14 +41,15 @@ def _redis_client_sync():
     try:
         import os
 
-        from backend.app.config import settings as _s
-
-        url = os.getenv("REDIS_URL") or _s.redis_url or ""
+        # A Settings localhost default is not an operator opt-in. Without this
+        # distinction every development request pays a socket timeout when
+        # Redis is absent. Production startup requires REDIS_URL explicitly.
+        url = os.getenv("REDIS_URL") or ""
         if not url.startswith("redis"):
             # Also try CELERY_BROKER_URL as a fallback — the prod
             # compose sets CELERY_BROKER_URL=redis://redis:6379/1 but
             # may leave REDIS_URL unset.
-            url = os.getenv("CELERY_BROKER_URL") or _s.celery_broker_url or ""
+            url = os.getenv("CELERY_BROKER_URL") or ""
             if not url.startswith("redis"):
                 return None
             # Use DB 5 for metrics to avoid colliding with broker DB 1/2
@@ -310,6 +311,50 @@ class _Registry:
             "more than a few minutes is operator-actionable: the cap is "
             "no longer enforced cluster-wide.",
         )
+        self.video_analysis_jobs_total = Counter(
+            "video_analysis_jobs_total",
+            "Durable video-analysis jobs completed by status.",
+        )
+        self.video_analysis_worker_errors_total = Counter(
+            "video_analysis_worker_errors_total",
+            "Video-analysis worker errors by reason.",
+        )
+        self.video_analysis_retries_total = Counter(
+            "video_analysis_retries_total",
+            "Video-analysis jobs re-enqueued after a transient worker failure.",
+        )
+        self.video_analysis_cost_alerts_total = Counter(
+            "video_analysis_cost_alerts_total",
+            "Video-analysis cost threshold alerts emitted.",
+        )
+        self.video_analysis_cleanup_alerts_total = Counter(
+            "video_analysis_cleanup_alerts_total",
+            "Video-analysis cleanup alerts emitted.",
+        )
+        self.video_analysis_stage_duration_seconds = Histogram(
+            "video_analysis_stage_duration_seconds",
+            "Video-analysis stage latency by bounded stage and outcome.",
+        )
+        self.video_analysis_queue_depth = Gauge(
+            "video_analysis_queue_depth",
+            "Current durable video-analysis queue depth.",
+        )
+        self.video_analysis_timeouts_total = Counter(
+            "video_analysis_timeouts_total",
+            "Video-analysis stage deadlines exceeded by stage and provider.",
+        )
+        self.video_analysis_coverage_total = Counter(
+            "video_analysis_coverage_total",
+            "Video-analysis stage coverage outcomes.",
+        )
+        self.video_analysis_blocked_publishes_total = Counter(
+            "video_analysis_blocked_publishes_total",
+            "Publish attempts blocked by a video-analysis readiness reason.",
+        )
+        self.video_analysis_unmetered_total = Counter(
+            "video_analysis_unmetered_total",
+            "Analysis runs whose provider billing receipt was not verified.",
+        )
 
     def render(self) -> str:
         """Emit all metrics in OpenMetrics text format."""
@@ -322,6 +367,17 @@ class _Registry:
             self.app_start_time.render(),
             self.db_rows.render(),
             self.ai_cost_usd_total.render(),
+            self.video_analysis_jobs_total.render(),
+            self.video_analysis_worker_errors_total.render(),
+            self.video_analysis_retries_total.render(),
+            self.video_analysis_cost_alerts_total.render(),
+            self.video_analysis_cleanup_alerts_total.render(),
+            self.video_analysis_stage_duration_seconds.render(),
+            self.video_analysis_queue_depth.render(),
+            self.video_analysis_timeouts_total.render(),
+            self.video_analysis_coverage_total.render(),
+            self.video_analysis_blocked_publishes_total.render(),
+            self.video_analysis_unmetered_total.render(),
         ]
         return "\n".join(parts) + "\n"
 
@@ -344,6 +400,17 @@ app_start_time = metrics.app_start_time
 db_rows = metrics.db_rows
 ai_cost_usd_total = metrics.ai_cost_usd_total
 ai_cost_guard_degraded_total = metrics.ai_cost_guard_degraded
+video_analysis_jobs_total = metrics.video_analysis_jobs_total
+video_analysis_worker_errors_total = metrics.video_analysis_worker_errors_total
+video_analysis_retries_total = metrics.video_analysis_retries_total
+video_analysis_cost_alerts_total = metrics.video_analysis_cost_alerts_total
+video_analysis_cleanup_alerts_total = metrics.video_analysis_cleanup_alerts_total
+video_analysis_stage_duration_seconds = metrics.video_analysis_stage_duration_seconds
+video_analysis_queue_depth = metrics.video_analysis_queue_depth
+video_analysis_timeouts_total = metrics.video_analysis_timeouts_total
+video_analysis_coverage_total = metrics.video_analysis_coverage_total
+video_analysis_blocked_publishes_total = metrics.video_analysis_blocked_publishes_total
+video_analysis_unmetered_total = metrics.video_analysis_unmetered_total
 
 
 # ---------------------------------------------------------------------------

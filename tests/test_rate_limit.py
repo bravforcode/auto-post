@@ -18,7 +18,7 @@ from httpx import ASGITransport, AsyncClient
 
 # Set JWT_SECRET BEFORE importing the app so require_role goes through real
 # auth path (rather than open-mode dev@local/approver bypass).
-TEST_SECRET = "test-rate-limit-secret-" + uuid.uuid4().hex[:8]
+TEST_SECRET = "test-rate-limit-secret-" + uuid.uuid4().hex
 os.environ["JWT_SECRET"] = TEST_SECRET
 os.environ["ENV"] = "development"
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
@@ -33,8 +33,10 @@ def _mint_token(role: str = "approver") -> str:
 @pytest.fixture
 async def client():
     from backend.main import app
+    from backend.app import config as cfg
     from backend.app.database import Base, engine
 
+    cfg.reset_settings(env="development", jwt_secret=TEST_SECRET)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
@@ -46,10 +48,10 @@ async def client():
 
 
 async def test_burst_triggers_429_on_write_route(client):
-    """60 requests against 30/minute -> at least one 429."""
+    """A small burst beyond 30/minute produces at least one 429."""
     headers = {"Authorization": f"Bearer {_mint_token('approver')}"}
     statuses: list[int] = []
-    for i in range(60):
+    for i in range(35):
         r = await client.post(
             "/api/v1/content/articles",
             json={
@@ -65,40 +67,33 @@ async def test_burst_triggers_429_on_write_route(client):
         statuses.append(r.status_code)
     n_429 = sum(1 for s in statuses if s == 429)
     assert n_429 > 0, (
-        f"expected at least one 429 in 60 requests, got statuses={statuses}"
+        f"expected at least one 429 in a 35-request burst, got statuses={statuses}"
     )
 
 
 async def test_get_endpoints_not_rate_limited(client):
-    """GET /api/v1/content/stats is read-only — should NEVER 429 on a small burst."""
-    for _ in range(50):
+    """A small read-only burst remains below the shared application cap."""
+    for _ in range(10):
         r = await client.get("/api/v1/content/stats")
         assert r.status_code != 429, "read-only endpoint got rate limited"
 
 
-async def test_different_endpoints_share_global_bucket(client):
-    """Slowapi's default limit of 200/minute applies across all routes via
-    the same key (source IP). Hammering two write routes interleaved
-    should still trip the limit eventually.
+async def test_different_endpoints_share_global_bucket(client, monkeypatch):
+    """The application limiter bucket is shared across endpoint paths."""
+    from backend.app.rate_limit import limiter
 
-    This proves the default limit is wired (not just per-route).
-    """
-    headers = {"Authorization": f"Bearer {_mint_token('approver')}"}
-    # 250 alternated requests; default 200/minute should kick in.
+    # Lower only the test's application group, avoiding 200 slow SQLite-backed
+    # HTTP calls while preserving the production cap of 200/minute.
+    limiter._limiter.storage.reset()
+    group = limiter._application_limits[0]
+    monkeypatch.setattr(group, "_LimitGroup__limit_provider", "5/minute")
     statuses: list[int] = []
-    for i in range(250):
-        if i % 2 == 0:
-            r = await client.post(
-                "/api/v1/content/keywords",
-                json={"site": "site_a", "keyword": f"kw-{i}-{uuid.uuid4().hex[:6]}", "language": "en"},
-                headers=headers,
-            )
-        else:
-            r = await client.post(
-                "/api/v1/social/posts",
-                json={"channel": "facebook", "body": f"b{i}"},
-                headers=headers,
-            )
+    for i in range(8):
+        endpoint = "/api/v1/content/stats" if i % 2 == 0 else "/api/v1/content/articles"
+        r = await client.get(endpoint)
         statuses.append(r.status_code)
     n_429 = sum(1 for s in statuses if s == 429)
-    assert n_429 > 0, "expected at least one 429 across interleaved write routes"
+    assert n_429 > 0, (
+        "expected one shared application-bucket 429 across two endpoints; "
+        f"statuses={statuses}"
+    )

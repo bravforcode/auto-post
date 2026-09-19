@@ -17,12 +17,20 @@ from __future__ import annotations
 import argparse
 import httpx
 import os
+import shutil
+import subprocess
 import urllib.parse
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import sys as _sys, os as _os
-_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+_SCRIPT_DIR = _os.path.dirname(_os.path.abspath(__file__))
+_PROJECT_ROOT = _os.path.dirname(_SCRIPT_DIR)
+# Directly running a script gives Python only scripts/ on sys.path. Include
+# the repository root so the optional Settings fallback works on WSL as well
+# as when launched from the Windows venv.
+_sys.path.insert(0, _PROJECT_ROOT)
+_sys.path.insert(0, _SCRIPT_DIR)
 from _yt_common import (
     SA_REJECTION,
     classify_google_json,
@@ -77,11 +85,37 @@ def preflight(client_id: str) -> None:
     print("[preflight] client_id recognised by Google [OK]")
 
 
+def _launch_windows_browser(powershell: str, url: str) -> None:
+    """Spawn Windows' default browser without coupling tests to subprocess."""
+    subprocess.Popen(
+        [powershell, "-NoProfile", "-Command", f"Start-Process '{url}'"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def _open_consent_browser(url: str) -> None:
+    """Open the operator's default browser, including from WSL."""
+    powershell = shutil.which("powershell.exe")
+    if os.environ.get("WSL_DISTRO_NAME") and powershell:
+        # The URL contains no client secret. Opening Windows' default browser
+        # preserves the operator's existing Google session instead of using a
+        # fresh headless Chromium profile inside WSL.
+        _launch_windows_browser(powershell, url)
+        return
+    webbrowser.open(url)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--client-id", default="")
     ap.add_argument("--client-secret", default="")
     ap.add_argument("--client-json", default="", help="downloaded OAuth client_secret_*.json (preferred)")
+    ap.add_argument(
+        "--env-file",
+        default="",
+        help="credential destination (default: project .env; local pilot: .local/youtube-private-pilot/pilot.env)",
+    )
     ap.add_argument("--save-code", default="", help="phase 1: consent then write auth code to FILE and exit")
     ap.add_argument("--exchange", default="", help="phase 2: read code file from --save-code and finish")
     args = ap.parse_args()
@@ -100,6 +134,21 @@ def main() -> None:
         args.client_secret = data["client_secret"]
         print(f"[preflight] loaded OAuth client from JSON ({args.client_id[:28]}...)")
 
+    if not args.client_id or not args.client_secret:
+        # Reuse an already-configured OAuth client without placing secrets in
+        # the shell history or process arguments. This is especially useful
+        # when only a revoked refresh token needs replacement.
+        from backend.app.config import Settings
+
+        settings = Settings()
+        args.client_id = args.client_id or settings.youtube_client_id
+        args.client_secret = args.client_secret or settings.youtube_client_secret
+    if not args.client_id or not args.client_secret:
+        raise SystemExit(
+            "provide --client-json or configure YOUTUBE_CLIENT_ID and "
+            "YOUTUBE_CLIENT_SECRET before starting OAuth consent"
+        )
+
     preflight(args.client_id)
 
     # ── phase 2: exchange saved code ────────────────────────────────────
@@ -107,7 +156,7 @@ def main() -> None:
         import json as _json
 
         saved = _json.loads(open(args.exchange, encoding="utf-8").read())
-        _finish_exchange(args.client_id, args.client_secret, saved["code"])
+        _finish_exchange(args.client_id, args.client_secret, saved["code"], args.env_file)
         return
 
     srv = HTTPServer(("localhost", 8765), _Handler)
@@ -121,8 +170,8 @@ def main() -> None:
             "prompt": "consent",
         }
     )
-    print("Opening browser for consent...\n" + url)
-    webbrowser.open(url)
+    print("Opening browser for consent...\n" + url, flush=True)
+    _open_consent_browser(url)
     srv.handle_request()  # wait for single redirect
 
     if _captured.get("error") or not _captured.get("code"):
@@ -136,10 +185,10 @@ def main() -> None:
         print(f"[phase1] auth code saved to {args.save_code} — now run with --exchange {args.save_code}")
         return
 
-    _finish_exchange(args.client_id, args.client_secret, _captured["code"])
+    _finish_exchange(args.client_id, args.client_secret, _captured["code"], args.env_file)
 
 
-def _finish_exchange(client_id: str, client_secret: str, code: str) -> None:
+def _finish_exchange(client_id: str, client_secret: str, code: str, env_file: str = "") -> None:
     r = httpx.post(
         TOKEN_URL,
         data={
@@ -174,7 +223,11 @@ def _finish_exchange(client_id: str, client_secret: str, code: str) -> None:
         print(f"[consent] authorised account: {who.get('email', '?')}")
     except Exception:
         pass
-    env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    env_path = (
+        os.path.abspath(env_file)
+        if env_file
+        else os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+    )
     lines = {
         "YOUTUBE_CLIENT_ID": client_id,
         "YOUTUBE_CLIENT_SECRET": client_secret,

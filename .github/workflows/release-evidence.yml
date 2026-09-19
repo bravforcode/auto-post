@@ -1,0 +1,287 @@
+name: Release evidence
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/**"
+      - "Dockerfile"
+      - "backend/**"
+      - "frontend/**"
+      - "docker/**"
+      - "docker-compose*.yml"
+      - "scripts/verify_release_pins.py"
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Push and sign images; use only for an approved release tag"
+        required: true
+        default: false
+        type: boolean
+      release_tag:
+        description: "Release tag, for example v1.2.3 (required when publish is true)"
+        required: false
+        type: string
+
+concurrency:
+  group: release-evidence-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Multi-platform manifest digests resolved 2026-09-18; never replace with a
+  # mutable tool tag without re-running the release-pin review.
+  ACTIONLINT_IMAGE: docker.io/rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  SYFT_IMAGE: docker.io/anchore/syft@sha256:500e2d872ac019436926e8322b4fc1f39441d94d21f6f4046c6ff29b30e8cb02
+  TRIVY_IMAGE: docker.io/aquasec/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969
+
+jobs:
+  workflow_contract:
+    name: Validate workflow and release pins
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Validate GitHub Actions syntax
+        run: |
+          docker run --rm --volume "$GITHUB_WORKSPACE:/repo:ro" \
+            "$ACTIONLINT_IMAGE" -color \
+            /repo/.github/workflows/ci.yml \
+            /repo/.github/workflows/daily-pipeline.yml \
+            /repo/.github/workflows/deploy.yml \
+            /repo/.github/workflows/multi-batch.yml \
+            /repo/.github/workflows/release-evidence.yml
+      - name: Verify immutable release references
+        run: python3 scripts/verify_release_pins.py
+
+  image_scan:
+    name: Build and scan release images
+    needs: workflow_contract
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      publish: ${{ steps.mode.outputs.publish }}
+      tag: ${{ steps.mode.outputs.tag }}
+      prefix: ${{ steps.mode.outputs.prefix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Resolve release mode
+        id: mode
+        shell: bash
+        env:
+          PUBLISH_INPUT: ${{ inputs.publish }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          publish=false
+          tag="pr-${GITHUB_SHA:0:12}"
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
+            publish=true
+            tag="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "$PUBLISH_INPUT" == "true" ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/master" ]] || {
+              echo "manual publish must run from master" >&2
+              exit 1
+            }
+            publish=true
+            tag="$RELEASE_TAG_INPUT"
+          fi
+          if [[ "$publish" == "true" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "publish requires a semver tag like v1.2.3" >&2
+            exit 1
+          fi
+          if [[ "$publish" == "true" ]]; then
+            git fetch --no-tags origin master
+            git merge-base --is-ancestor "$GITHUB_SHA" "origin/master" || {
+              echo "release source must be contained in master" >&2
+              exit 1
+            }
+            tag_sha="$(git rev-list -n 1 "$tag" 2>/dev/null || true)"
+            [[ "$tag_sha" == "$GITHUB_SHA" ]] || {
+              echo "release tag must resolve to the checked-out source commit" >&2
+              exit 1
+            }
+          fi
+          prefix="ghcr.io/${GITHUB_REPOSITORY,,}"
+          {
+            echo "publish=$publish"
+            echo "tag=$tag"
+            echo "prefix=$prefix"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build backend image for local scan
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: backend/Dockerfile
+          load: true
+          tags: ${{ steps.mode.outputs.prefix }}/backend:${{ steps.mode.outputs.tag }}
+          provenance: false
+          sbom: false
+      - name: Build frontend image for local scan
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: frontend/Dockerfile
+          load: true
+          tags: ${{ steps.mode.outputs.prefix }}/frontend:${{ steps.mode.outputs.tag }}
+          provenance: false
+          sbom: false
+      - name: Build backup image for local scan
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: docker/backup.Dockerfile
+          load: true
+          tags: ${{ steps.mode.outputs.prefix }}/backup:${{ steps.mode.outputs.tag }}
+          provenance: false
+          sbom: false
+
+      - name: Generate SBOMs and fail on high vulnerabilities
+        shell: bash
+        env:
+          IMAGE_PREFIX: ${{ steps.mode.outputs.prefix }}
+          IMAGE_TAG: ${{ steps.mode.outputs.tag }}
+        run: |
+          set -uo pipefail
+          mkdir -p artifacts
+          scan_failed=0
+          for image in backend frontend backup; do
+            full_image="${IMAGE_PREFIX}/${image}:${IMAGE_TAG}"
+            if ! docker run --rm \
+              --volume /var/run/docker.sock:/var/run/docker.sock \
+              --volume "$GITHUB_WORKSPACE/artifacts:/out" \
+              "$SYFT_IMAGE" "docker:${full_image}" \
+              -o "cyclonedx-json=/out/${image}.sbom.json"; then
+              scan_failed=1
+            fi
+            if ! docker run --rm \
+              --volume /var/run/docker.sock:/var/run/docker.sock \
+              --volume trivy-cache:/root/.cache/trivy \
+              --volume "$GITHUB_WORKSPACE/artifacts:/out" \
+              "$TRIVY_IMAGE" image \
+              --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed=false \
+              --timeout 15m \
+              --exit-code 1 --format sarif \
+              --output "/out/${image}.trivy.sarif" "$full_image"; then
+              scan_failed=1
+            fi
+           done
+           exit "$scan_failed"
+      - name: Export exact scanned image bytes for approved release
+        if: ${{ steps.mode.outputs.publish == 'true' }}
+        shell: bash
+        env:
+          IMAGE_PREFIX: ${{ steps.mode.outputs.prefix }}
+          IMAGE_TAG: ${{ steps.mode.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for image in backend frontend backup; do
+            full_image="${IMAGE_PREFIX}/${image}:${IMAGE_TAG}"
+            docker save "$full_image" | gzip -1 > "artifacts/${image}.image.tar.gz"
+            docker image inspect --format '{{.Id}}' "$full_image" > "artifacts/${image}.image.id"
+            (
+              cd artifacts
+              sha256sum "${image}.image.tar.gz" > "${image}.image.tar.gz.sha256"
+            )
+          done
+      - name: Upload SBOM and vulnerability evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-evidence-${{ github.run_id }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish_and_sign:
+    name: Publish and sign approved release images
+    needs: image_scan
+    if: ${{ needs.image_scan.result == 'success' && needs.image_scan.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-evidence-${{ github.run_id }}
+          path: artifacts
+      - name: Log in to GHCR for an approved tag only
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push exact scanned image bytes
+        shell: bash
+        env:
+          IMAGE_PREFIX: ${{ needs.image_scan.outputs.prefix }}
+          IMAGE_TAG: ${{ needs.image_scan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for image in backend frontend backup; do
+            (
+              cd artifacts
+              sha256sum --check "${image}.image.tar.gz.sha256"
+            )
+            gzip -dc "artifacts/${image}.image.tar.gz" | docker load
+            expected_id="$(< "artifacts/${image}.image.id")"
+            actual_id="$(docker image inspect --format '{{.Id}}' "${IMAGE_PREFIX}/${image}:${IMAGE_TAG}")"
+            [[ "$actual_id" == "$expected_id" ]] || {
+              echo "image identity changed during artifact transfer for $image" >&2
+              exit 1
+            }
+            if docker buildx imagetools inspect "${IMAGE_PREFIX}/${image}:${IMAGE_TAG}" >/dev/null 2>&1; then
+              echo "refusing to overwrite existing release tag ${IMAGE_PREFIX}/${image}:${IMAGE_TAG}" >&2
+              exit 1
+            fi
+            docker push "${IMAGE_PREFIX}/${image}:${IMAGE_TAG}"
+            registry_digest="$(docker buildx imagetools inspect "${IMAGE_PREFIX}/${image}:${IMAGE_TAG}" | awk '$1 == "Digest:" { print $2; exit }')"
+            [[ "$registry_digest" == sha256:* ]] || {
+              echo "missing registry digest after push for $image" >&2
+              exit 1
+            }
+            printf '%s\n' "$registry_digest" > "artifacts/${image}.registry.digest"
+          done
+      - uses: sigstore/cosign-installer@d7d6bc7722e3daa8354c50bcb52f4837da5e9b6a # v3.8.1
+        with:
+          cosign-release: v2.4.3
+      - name: Sign image digests and attest generated SBOMs
+        shell: bash
+        env:
+          IMAGE_PREFIX: ${{ needs.image_scan.outputs.prefix }}
+          IMAGE_TAG: ${{ needs.image_scan.outputs.tag }}
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          set -euo pipefail
+          for image in backend frontend backup; do
+            full_image="${IMAGE_PREFIX}/${image}:${IMAGE_TAG}"
+            digest="$(docker buildx imagetools inspect "$full_image" | awk '$1 == "Digest:" { print $2; exit }')"
+            [[ "$digest" == sha256:* ]] || { echo "missing registry digest for $full_image" >&2; exit 1; }
+            immutable_ref="${full_image}@${digest}"
+            cosign sign --yes "$immutable_ref"
+            cosign attest --yes --predicate "artifacts/${image}.sbom.json" --type cyclonedx "$immutable_ref"
+            cosign verify \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-identity-regexp "^https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-evidence.yml@refs/(tags/${IMAGE_TAG}|heads/master)$" \
+              "$immutable_ref"
+          done
+      - name: Upload published registry digests
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-publish-evidence-${{ github.run_id }}
+          path: artifacts/*.registry.digest
+          if-no-files-found: ignore
+          retention-days: 14

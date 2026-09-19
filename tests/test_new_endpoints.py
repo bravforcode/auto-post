@@ -17,7 +17,8 @@ from backend.app.auth import create_access_token
 from backend.app.config import settings
 from backend.app.database import AsyncSessionLocal
 from backend.models.content_engine import ContentArticle
-from backend.models.social import ApprovalAuditLog
+from backend.models.publish_attempt import PublishAttempt
+from backend.models.social import ApprovalAuditLog, SocialPost
 
 
 # ------------------------------------------------------------------ fixtures
@@ -33,7 +34,7 @@ def client():
 def strict(monkeypatch):
     """Strict JWT mode so role tokens are actually honoured (open mode
     short-circuits every request to approver)."""
-    monkeypatch.setattr(settings, "jwt_secret", "test-secret", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", "t" * 32, raising=False)
 
 
 def _token(role: str, email: str | None = None) -> str:
@@ -153,9 +154,124 @@ async def test_publish_social_approved_dispatches(client, strict, monkeypatch):
     r = client.post(f"/api/v1/social/posts/{pid}/publish", headers=_auth(_token("approver")))
     assert r.status_code == 202, r.text
     body = r.json(); assert body["status"] == "queued" and body["dispatched"] is True and body["post_id"] == pid
-    assert calls == [{"post_id": pid}]
+    assert calls == [{"post_id": pid, "tenant_id": None}]
     actions = [a.action for a in await _audits_for(pid)]
     assert "publish_dispatch" in actions
+
+
+async def test_multi_tenant_publish_dispatches_caller_tenant(client, strict, monkeypatch):
+    from backend.app import config as cfg
+
+    cfg.reset_settings(
+        env="development",
+        jwt_secret="t" * 32,
+        tenant_mode="multi",
+    )
+    from backend.tasks.content_engine_tasks import publish_reel_task, publish_social_task
+
+    social_calls: list[dict] = []
+    reel_calls: list[dict] = []
+    monkeypatch.setattr(publish_social_task, "delay", lambda **kw: social_calls.append(kw))
+    monkeypatch.setattr(publish_reel_task, "delay", lambda **kw: reel_calls.append(kw))
+    # Create endpoints use the same authenticated tenant, so the publish
+    # dispatch can be checked without touching provider code.
+    from backend.app.auth import create_access_token
+
+    auth = _auth(create_access_token("operator@tenant-a", "approver", tenant_id="tenant-a"))
+    social = client.post(
+        "/api/v1/social/posts",
+        json={"site": "site_a", "channel": "facebook", "body": "tenant dispatch"},
+        headers=auth,
+    )
+    assert social.status_code == 201, social.text
+    social_id = social.json()["id"]
+    assert client.patch(f"/api/v1/social/posts/{social_id}/approve", headers=auth).status_code == 200
+    assert client.post(f"/api/v1/social/posts/{social_id}/publish", headers=auth).status_code == 202
+
+    reel = client.post(
+        "/api/v1/reels",
+        json={"clip_path": "clips/tenant-a.mp4"},
+        headers=auth,
+    )
+    assert reel.status_code == 201, reel.text
+    reel_id = reel.json()["id"]
+    assert client.patch(f"/api/v1/reels/{reel_id}/approve", headers=auth).status_code == 200
+    assert client.post(f"/api/v1/reels/{reel_id}/publish", headers=auth).status_code == 202
+
+    assert social_calls == [{"post_id": social_id, "tenant_id": "tenant-a"}]
+    assert reel_calls == [{"reel_id": reel_id, "tenant_id": "tenant-a"}]
+
+
+def test_social_list_exposes_server_publish_readiness(client, strict):
+    cr = client.post(
+        "/api/v1/social/posts",
+        json={"site": "site_a", "channel": "facebook", "body": "readiness response"},
+        headers=_auth(_token("editor")),
+    )
+    pid = cr.json()["id"]
+    client.patch(f"/api/v1/social/posts/{pid}/approve", headers=_auth(_token("approver")))
+    listed = client.get("/api/v1/social/posts", headers=_auth(_token("viewer")))
+    item = next(row for row in listed.json()["items"] if row["id"] == pid)
+    assert item["publish_ready"] is True
+    assert item["publish_blockers"] == []
+
+
+async def test_duplicate_publish_click_is_suppressed(client, strict, monkeypatch):
+    from backend.tasks.content_engine_tasks import publish_social_task
+
+    calls: list[dict] = []
+    monkeypatch.setattr(publish_social_task, "delay", lambda **kw: calls.append(kw))
+    cr = client.post(
+        "/api/v1/social/posts",
+        json={"site": "site_a", "channel": "facebook", "body": "duplicate click guard"},
+        headers=_auth(_token("editor")),
+    )
+    pid = cr.json()["id"]
+    client.patch(f"/api/v1/social/posts/{pid}/approve", headers=_auth(_token("approver")))
+    first = client.post(f"/api/v1/social/posts/{pid}/publish", headers=_auth(_token("approver")))
+    second = client.post(f"/api/v1/social/posts/{pid}/publish", headers=_auth(_token("approver")))
+    assert first.status_code == 202 and first.json()["dispatched"] is True
+    assert second.status_code == 202 and second.json()["already_queued"] is True
+    assert calls == [{"post_id": pid, "tenant_id": None}]
+    async with AsyncSessionLocal() as db:
+        attempts = (await db.execute(
+            select(PublishAttempt).where(
+                PublishAttempt.entity_type == "social_post",
+                PublishAttempt.entity_id == pid,
+            )
+        )).scalars().all()
+    assert len(attempts) == 1
+
+
+async def test_failed_social_publish_can_be_explicitly_requeued(client, strict, monkeypatch):
+    from backend.tasks.content_engine_tasks import publish_social_task
+
+    calls: list[dict] = []
+    monkeypatch.setattr(publish_social_task, "delay", lambda **kw: calls.append(kw))
+    cr = client.post(
+        "/api/v1/social/posts",
+        json={"site": "site_a", "channel": "facebook", "body": "retryable publish"},
+        headers=_auth(_token("editor")),
+    )
+    pid = cr.json()["id"]
+    client.patch(f"/api/v1/social/posts/{pid}/approve", headers=_auth(_token("approver")))
+    first = client.post(f"/api/v1/social/posts/{pid}/publish", headers=_auth(_token("approver")))
+    assert first.status_code == 202
+    async with AsyncSessionLocal() as db:
+        post = (await db.execute(select(SocialPost).where(SocialPost.id == pid))).scalar_one()
+        post.status = "failed"
+        attempt = (await db.execute(
+            select(PublishAttempt).where(PublishAttempt.entity_id == pid)
+        )).scalar_one()
+        attempt.status = "failed"
+        await db.commit()
+    second = client.post(f"/api/v1/social/posts/{pid}/publish", headers=_auth(_token("approver")))
+    assert second.status_code == 202
+    assert second.json()["dispatched"] is True
+    assert calls == [
+        {"post_id": pid, "tenant_id": None},
+        {"post_id": pid, "tenant_id": None},
+    ]
 
 
 # --------------------------------------------------------------------- reels
@@ -202,7 +318,7 @@ async def test_publish_reel_ready_dispatches(client, strict, monkeypatch):
     r = client.post(f"/api/v1/reels/{rid}/publish", headers=_auth(_token("approver")))
     assert r.status_code == 202, r.text
     body = r.json(); assert body["status"] == "queued" and body["dispatched"] is True and body["reel_id"] == rid
-    assert calls == [{"reel_id": rid}]
+    assert calls == [{"reel_id": rid, "tenant_id": None}]
 
 
 # ------------------------------------------------------------ content/schedule
@@ -273,7 +389,7 @@ async def test_schedule_future_dispatched(client, strict, monkeypatch):
     assert body["dispatched"] is True
     assert body["article_id"] == aid
     assert body["scheduled_at"] == eta.isoformat()
-    assert calls and calls[0]["kwargs"] == {"article_id": aid}
+    assert calls and calls[0]["kwargs"] == {"article_id": aid, "tenant_id": None}
     # timestamp persisted on the article row
     async with AsyncSessionLocal() as db:
         row = await db.get(ContentArticle, aid)

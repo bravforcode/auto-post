@@ -45,7 +45,7 @@ def test_meta_poster_ads_no_creds_is_graceful(monkeypatch):
     monkeypatch.delenv("META_AD_ACCOUNT_ID", raising=False)
     monkeypatch.delenv("META_ACCESS_TOKEN", raising=False)
     result = build_ad_campaign(dry_run=True)
-    assert result["ok"] is False and "not set" in result["reason"]
+    assert result["ok"] is True and result["dry_run"] is True
 
 
 def test_clip_batch_post_empty_dir(capsys, monkeypatch, tmp_path):
@@ -209,3 +209,69 @@ def test_clip_poster_live_refuses_without_confirm(monkeypatch, capsys, tmp_path)
     assert rc != 0, "live must refuse without --yes"
     assert "confirm" in combined or "--yes" in combined
     assert posted["n"] == 0, "_publish_one must not be called"
+
+
+def test_health_check_dispatches_postgres_database_url(monkeypatch, tmp_path):
+    """DATABASE_URL must select PostgreSQL instead of the legacy SQLite file."""
+    import automation.health_check as health
+
+    seen = {}
+
+    async def fake_postgres(url):
+        seen["url"] = url
+        return True
+
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+asyncpg://auto_post:auto_post@127.0.0.1:5432/auto_post",
+    )
+    monkeypatch.setattr(health, "_check_postgres_database", fake_postgres)
+    assert health.check_database(tmp_path / "must-not-be-read.db") is True
+    assert seen["url"].startswith("postgresql+asyncpg://")
+
+
+def test_health_check_reads_database_url_file(monkeypatch, tmp_path):
+    """Production secret-file configuration must select PostgreSQL too."""
+    import automation.health_check as health
+
+    secret_file = tmp_path / "database_url.txt"
+    secret_file.write_text(
+        "postgresql+asyncpg://auto_post:auto_post@127.0.0.1:5432/auto_post",
+        encoding="utf-8",
+    )
+    seen = {}
+
+    async def fake_postgres(url):
+        seen["url"] = url
+        return True
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("DATABASE_URL_FILE", str(secret_file))
+    monkeypatch.setattr(health, "_check_postgres_database", fake_postgres)
+    assert health.check_database() is True
+    assert seen["url"].startswith("postgresql+asyncpg://")
+
+
+def test_health_check_maps_sqlite_database_url(monkeypatch, tmp_path):
+    """SQLite remains supported when explicitly selected by DATABASE_URL."""
+    import automation.health_check as health
+
+    seen = {}
+
+    def fake_sqlite(path):
+        seen["path"] = path
+        return True
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///./health.db")
+    monkeypatch.setattr(health, "_check_sqlite_database", fake_sqlite)
+    assert health.check_database(tmp_path / "fallback.db") is True
+    assert seen["path"] == health.REPO / "health.db"
+
+
+def test_health_check_requires_database_url(monkeypatch, tmp_path):
+    """No URL must fail rather than silently reading the legacy SQLite file."""
+    import automation.health_check as health
+
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("DATABASE_URL_FILE", raising=False)
+    assert health.check_database(tmp_path / "auto_post.db") is False

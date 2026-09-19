@@ -20,6 +20,9 @@ import backend.models.opportunity  # noqa: F401
 import backend.models.content_engine  # noqa: F401
 import backend.models.ml  # noqa: F401
 import backend.models.social  # noqa: F401
+import backend.models.video_analysis  # noqa: F401
+import backend.models.video_analysis_run  # noqa: F401
+import backend.models.publish_attempt  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
@@ -33,7 +36,20 @@ _EXCLUDED_TABLES = {"content_drafts"}
 
 
 def _url() -> str:
-    return os.getenv("DATABASE_URL", "").strip() or config.get_main_option("sqlalchemy.url")
+    """Honor DATABASE_URL_FILE for the production one-shot migrate container."""
+    direct = os.getenv("DATABASE_URL", "").strip()
+    if direct:
+        return direct
+    secret_path = os.getenv("DATABASE_URL_FILE", "").strip()
+    if secret_path:
+        try:
+            with open(secret_path, encoding="utf-8") as handle:
+                value = handle.read().strip()
+            if value:
+                return value
+        except OSError:
+            pass
+    return config.get_main_option("sqlalchemy.url")
 
 
 def run_migrations_offline() -> None:

@@ -1,0 +1,21 @@
+{
+    email {$CADDY_EMAIL}
+}
+
+{$DOMAIN} {
+    encode zstd gzip
+
+    header {
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+        Permissions-Policy "camera=(), microphone=(), geolocation=()"
+        -Server
+    }
+
+    @api path /api/* /healthz /readyz
+    reverse_proxy @api api:8000 {
+        header_up X-Auto-Post-Client-IP {http.request.remote.host}
+    }
+
+    reverse_proxy frontend:80
+}

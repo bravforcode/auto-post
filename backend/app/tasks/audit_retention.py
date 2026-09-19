@@ -17,6 +17,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import delete
 
 from backend.app.config import settings
+from backend.content_engine_service import safe_exception_summary, sanitized_task_exception
 from backend.app.database import AsyncSessionLocal
 from backend.app.metrics import metrics
 from backend.app.tasks.celery_app import celery_app
@@ -76,8 +77,16 @@ def purge_audit_log(retention_days: int | None = None) -> int:
     # for running an async coroutine under a Celery worker.
     from backend.app.tasks.base import execute_managed_async_task
 
-    return execute_managed_async_task(
-        task_name="audit_retention.purge_audit_log",
-        queue="default",
-        coroutine_factory=lambda: purge_audit_log_older_than(days),
-    )
+    try:
+        return execute_managed_async_task(
+            task_name="audit_retention.purge_audit_log",
+            queue="default",
+            coroutine_factory=lambda: purge_audit_log_older_than(days),
+        )
+    except Exception as exc:
+        logger.error(
+            "audit retention task failed category=%s",
+            safe_exception_summary(exc),
+            exc_info=False,
+        )
+        raise sanitized_task_exception(exc) from None

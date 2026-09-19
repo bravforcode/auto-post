@@ -82,7 +82,10 @@ async def test_resumable_upload_request_shape(monkeypatch, tmp_path):
         text = ""
 
         def json(self):
-            return {"id": "vid_abc123"}
+            return {
+                "id": "vid_abc123",
+                "status": {"privacyStatus": settings.youtube_privacy_status},
+            }
 
     class _AsyncClient:
         def __init__(self, **kw):
@@ -121,6 +124,51 @@ async def test_resumable_upload_request_shape(monkeypatch, tmp_path):
     assert init["headers"]["Authorization"] == "Bearer atok"
     assert put["url"] == "https://upload.example/session-1"
     assert put["content"] == b"\x00\x01fakevideo"
+
+
+@pytest.mark.anyio
+async def test_upload_rejects_provider_privacy_mismatch(monkeypatch, tmp_path):
+    import backend.app.integrations.youtube as yt_mod
+
+    class _InitResp:
+        status_code = 200
+        text = ""
+        headers = {"location": "https://upload.example/session-privacy"}
+
+    class _PutResp:
+        status_code = 200
+        text = ""
+        headers: dict = {}
+
+        def json(self):
+            return {"id": "vid-mismatch", "status": {"privacyStatus": "public"}}
+
+    class _AsyncClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, **kw):
+            return _InitResp()
+
+        async def put(self, url, **kw):
+            return _PutResp()
+
+    async def _fake_token(self):
+        return "atok"
+
+    monkeypatch.setattr(yt_mod.httpx, "AsyncClient", _AsyncClient)
+    monkeypatch.setattr(yt_mod.YouTubeClient, "_access_token", _fake_token)
+    f = tmp_path / "clip.mp4"
+    f.write_bytes(b"video")
+
+    with pytest.raises(RuntimeError, match="privacy"):
+        await _client().upload_file(f, title="t")
 
 
 @pytest.mark.anyio
@@ -198,7 +246,11 @@ async def test_chunked_put_resumes_on_308(monkeypatch, tmp_path):
         def __init__(self, code, rng=None):
             self.status_code = code; self.text = ""
             self.headers = {"Range": rng} if rng else {}
-        def json(self): return {"id": "vid_308"}
+        def json(self):
+            return {
+                "id": "vid_308",
+                "status": {"privacyStatus": settings.youtube_privacy_status},
+            }
 
     class _AsyncClient:
         def __init__(self, **kw): pass

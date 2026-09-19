@@ -24,6 +24,7 @@ verification (no psycopg2 dep needed).
 """
 import asyncio
 import os
+from pathlib import Path
 import subprocess
 import sys
 import uuid
@@ -32,6 +33,7 @@ import asyncpg
 import pytest
 
 ALEMBIC = [sys.executable, "-m", "alembic"]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 # PGPORT defaults to 5433 (the project's dev docker-compose port).
 # CI service containers expose 5432; set PGPORT=5432 in the workflow
 # to switch.
@@ -100,7 +102,7 @@ async def _create_test_db_and_schema(db_name: str, schema: str) -> tuple[str, st
     await _admin_exec(
         PG_ADMIN_DSN, f'CREATE DATABASE "{db_name}"'
     )
-    sync_dsn = f"postgresql://auto_post:auto_post@localhost:5433/{db_name}"
+    sync_dsn = f"postgresql://auto_post:auto_post@localhost:{_PG_PORT}/{db_name}"
     # pgvector extension: required by content_articles.embedding
     # (VECTOR(1536)) and embedding_cache.embedding. alembic doesn't
     # add CREATE EXTENSION automatically; without it the migration
@@ -113,7 +115,7 @@ async def _create_test_db_and_schema(db_name: str, schema: str) -> tuple[str, st
         f'SET search_path TO "{schema}", public',
     )
     async_dsn = (
-        f"postgresql+asyncpg://auto_post:auto_post@localhost:5433/{db_name}"
+        f"postgresql+asyncpg://auto_post:auto_post@localhost:{_PG_PORT}/{db_name}"
     )
     return sync_dsn, async_dsn
 
@@ -185,7 +187,7 @@ def pg_schema():
 def _alembic(env: dict, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [*ALEMBIC, *args],
-        capture_output=True, text=True, env=env, cwd="C:\\auto-post",
+        capture_output=True, text=True, env=env, cwd=str(REPO_ROOT),
     )
 
 
@@ -294,4 +296,3 @@ def test_alembic_full_chain_0001_to_0007(pg_schema):
     }
     missing = expected - present
     assert not missing, f"alembic upgrade head missing tables: {missing}"
-

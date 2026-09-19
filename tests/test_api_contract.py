@@ -14,7 +14,7 @@ def strict(monkeypatch):
     """Strict JWT mode so 401/403 are actually enforced (open mode short-circuits to approver)."""
     from backend.app.config import settings
 
-    monkeypatch.setattr(settings, "jwt_secret", "test-secret", raising=False)
+    monkeypatch.setattr(settings, "jwt_secret", "test-api-contract-jwt-secret-0123456789abcdef0123456789", raising=False)
 
 
 def test_stats_flat_shape():
@@ -50,7 +50,7 @@ def test_keywords_crud_roundtrip():
         )
         assert r.status_code == 201, r.text
         kid = r.json()["id"]
-        assert c.get(f"/api/v1/content/keywords/{kid}").status_code == 200
+        assert c.get(f"/api/v1/content/keywords/{kid}", headers=editor).status_code == 200
         assert (
             c.patch(f"/api/v1/content/keywords/{kid}", json={"priority": 9}, headers=editor).status_code == 200
         )

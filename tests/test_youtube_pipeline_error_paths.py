@@ -173,15 +173,12 @@ def test_publish_sync_failure_exit_code_nonzero(monkeypatch):
 
     monkeypatch.setattr(yp, "publish_sync", _fake_publish_sync)
 
-    # Mock plan_new_clips and enqueue to return 1 id
-    async def _fake_plan():
-        return [Path("/tmp/x.mp4")]
-
-    async def _fake_enqueue(clips, auto_approve):
+    # Mock the whole tenant-aware run boundary so this main() error test
+    # does not require a migrated reels_queue table.
+    async def _fake_run(args, tenant_id=None):
         return ["x"]
 
-    monkeypatch.setattr(yp, "plan_new_clips", _fake_plan)
-    monkeypatch.setattr(yp, "enqueue", _fake_enqueue)
+    monkeypatch.setattr(yp, "run", _fake_run)
 
     with pytest.raises(SystemExit) as exc_info:
         yp.main()

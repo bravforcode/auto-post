@@ -41,7 +41,7 @@ def test_charge_from_sync_context_does_not_crash(monkeypatch):
     from backend.app.config import Settings
     cfg.settings = Settings(
         _env_file=None,
-        jwt_secret="x",
+        jwt_secret="cost-guard-test-secret-0123456789abcdef",
         ai_daily_cap_usd=10,
         env="development",
     )
@@ -86,13 +86,12 @@ def test_degraded_metric_increments_when_redis_unavailable(monkeypatch):
     from backend.app.config import Settings
     cfg.settings = Settings(
         _env_file=None,
-        jwt_secret="x",
+        jwt_secret="cost-guard-test-secret-0123456789abcdef",
         ai_daily_cap_usd=10,
         env="development",
     )
 
-    # Patch the inner redis factory so _redis_bump's except branch
-    # is actually taken. The metric is bumped inside that branch.
+    # Patch the async Redis factory so charge_async takes its degraded branch.
     from backend.app.ai import cost_guard as cg_mod
     from backend.app import metrics as metrics_mod
     from backend.app.core import redis as redis_mod
@@ -107,14 +106,14 @@ def test_degraded_metric_increments_when_redis_unavailable(monkeypatch):
     initial = dict(metrics_mod.metrics.ai_cost_guard_degraded._values)
     metrics_mod.metrics.ai_cost_guard_degraded._values.clear()
 
-    g = cg_mod.AICostGuard(tenant_id="t")
-    try:
-        g.charge(model="gpt-4o-mini", prompt_tokens=10, completion_tokens=5)
-    except Exception:
-        pass  # we don't care about the charge's outcome here
+    async def _charge() -> None:
+        g = cg_mod.AICostGuard(tenant_id="t")
+        await g.charge_async(model="gpt-4o-mini", prompt_tokens=10, completion_tokens=5)
+
+    asyncio.run(_charge())
 
     after = dict(metrics_mod.metrics.ai_cost_guard_degraded._values)
-    assert sum(after.values()) > sum(initial.values()), (
+    assert sum(after.values()) > 0, (
         f"ai_cost_guard_degraded must increment on redis-down; "
         f"before={initial} after={after}"
     )

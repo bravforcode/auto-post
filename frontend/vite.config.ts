@@ -36,10 +36,21 @@ export default defineConfig(({ mode }) => ({
     // become a parallel fetch the first time a tab opens.
     rollupOptions: {
       output: {
-        manualChunks: {
-          'react-vendor': ['react', 'react-dom'],
-          'react-query': ['@tanstack/react-query'],
-          'icons': ['lucide-react'],
+        manualChunks(id) {
+          const normalizedId = id.split(String.fromCharCode(92)).join('/')
+          if (
+            normalizedId.includes('/node_modules/react/') ||
+            normalizedId.includes('/node_modules/react-dom/')
+          ) {
+            return 'react-vendor'
+          }
+          if (normalizedId.includes('/node_modules/@tanstack/react-query/')) {
+            return 'react-query'
+          }
+          if (normalizedId.includes('/node_modules/lucide-react/')) {
+            return 'icons'
+          }
+          return undefined
         },
       },
     },

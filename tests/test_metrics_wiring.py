@@ -114,7 +114,6 @@ def _run_task(task, *args, **kwargs):
     which, in eager mode, raises the wrapped exception back to us.
     """
     # Lazy import so test discovery doesn't pull celery.
-    from celery.app.task import Context
     class _StubRequest:
         retries = 0
         id = "test"
@@ -138,7 +137,7 @@ def test_publish_article_task_emits_error_sample(monkeypatch):
     from backend.tasks.content_engine_tasks import publish_article_task
 
     _boom_factory(monkeypatch, "publish failed")
-    with pytest.raises(RuntimeError, match="publish failed"):
+    with pytest.raises(RuntimeError, match="publish_failed"):
         _run_task(publish_article_task, "article-1")
     # bind=True task with max_retries=2 → Celery retries the body up to 3
     # times in eager mode before the final attempt raises. Each attempt
@@ -158,7 +157,7 @@ def test_generate_article_task_emits_error_sample(monkeypatch):
     from backend.tasks.content_engine_tasks import generate_article_task
 
     _boom_factory(monkeypatch, "gen failed")
-    with pytest.raises(RuntimeError, match="gen failed"):
+    with pytest.raises(RuntimeError, match="generation_failed"):
         _run_task(generate_article_task, "keyword-1")
     # bind=True task with max_retries=3 → 4 attempts, 4 error samples.
     assert _sample("generate_article", "error") == 4.0
@@ -178,6 +177,6 @@ def test_seed_keywords_task_emits_error_sample(monkeypatch):
     from backend.tasks.content_engine_tasks import seed_keywords_task
 
     _boom_factory(monkeypatch, "seed failed")
-    with pytest.raises(RuntimeError, match="seed failed"):
+    with pytest.raises(RuntimeError, match="generation_failed"):
         _run_task(seed_keywords_task, "site_a")
     assert _sample("seed_keywords", "error") == 1.0

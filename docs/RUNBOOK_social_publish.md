@@ -75,6 +75,54 @@ for platform, result in results.items():
 - **Rate limits:** per-platform token bucket; can be overridden via `SOCIAL_RATE_LIMITS` env var.
 - **Failure isolation:** one platform failing does not block others.
 
+## Derived posts from video analysis
+
+The server re-checks every linked analysis at publish time. A post derived from
+video analysis is publishable only when all of these are true:
+
+- the persisted result has a valid evidence contract and a matching
+  `analysis_result_hash`;
+- retrieval and the requested transcript/visual stages meet their declared
+  coverage requirements;
+- the analysis has independent human review approval;
+- media cleanup is confirmed or not applicable; and
+- the social post itself has editorial approval.
+
+Draft creation and editorial approval do not approve the analysis evidence.
+Viewer responses redact transcript/evidence text; use an approver/editor role
+for the review surface. Transcript-text egress and raw-media cloud upload are
+separate consent decisions, both defaulting to off.
+
+If the server returns `409`, inspect the returned blocker categories and fix or
+review the analysis before retrying. Do not bypass the gate by calling the
+Celery task directly: the task repeats the same checks.
+
+## Durable publish attempts and replay
+
+Each entity/provider dispatch has one durable `PublishAttempt` keyed by
+`entity_type:entity_id:provider`. The lifecycle is `dispatching → running →
+succeeded|partial|failed|manual_required`. A worker lease expires after 15
+minutes; Celery beat runs the stale-attempt reconciler every five minutes.
+
+`partial` means at least one provider returned a durable external ID before a
+later failure. A replay skips providers whose IDs are already stored. A clean
+run with no provider receipt is `manual_required`, not a false `published`
+success. A stuck `running` row is made retryable by the reconciler; it is never
+silently declared absent on the provider.
+
+For an incident, first run the non-mutating diagnostic and inspect the safe
+metrics output:
+
+```powershell
+.\venv\Scripts\python.exe scripts\doctor.py --json
+Invoke-WebRequest http://127.0.0.1:8000/readyz
+Invoke-WebRequest http://127.0.0.1:8000/metrics
+```
+
+Do not place provider response bodies, access tokens, or full media paths in
+operator notes. Any real post, ad, upload, or payment remains an explicit,
+watched operation outside the regression suite.
+
 ## Killing all live posts
 Set `SOCIAL_LIVE_ENABLED=0` in env. All publishers will return dry-run results even if `live=True` is passed.
 
