@@ -57,6 +57,17 @@ green local test run as a substitute:
 | Supply-chain release evidence | release administrator | CI URL, immutable source tag, image digest, SBOM, vulnerability scan, signature/attestation, and workflow/actionlint validation |
 | Host deployment and rollback | infrastructure operator | Caddy HTTPS checks, monitor recovery alert, scheduler stop/start evidence, and rollback to the prior tested tag |
 
+Run the consolidated, non-mutating summary after collecting those receipts:
+
+```bash
+python3 scripts/production_readiness.py --json
+```
+
+It reports missing external evidence as `blocked`; it cannot turn a local CI
+pass into proof of staging, offsite storage, rollback, or provider behavior.
+See [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) for the exact inputs and
+receipt format.
+
 `TENANT_MODE` is authoritative. Set `TENANT_MODE=single` for the documented
 single-tenant compatibility mode (legacy rows may keep a NULL tenant); set
 `TENANT_MODE=multi` only when every authenticated user and user-originated

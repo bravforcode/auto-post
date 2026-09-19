@@ -42,6 +42,12 @@ jobs:
           python scripts/doctor.py --safe --json
       - name: Contract compatibility (JSON Schema + Pydantic)
         run: python scripts/validate_contract.py
+      - name: External release gates remain fail-closed without operator evidence
+        run: |
+          set +e
+          python scripts/production_readiness.py --json
+          status=$?
+          test "$status" -eq 1
       - name: Evidence contract benchmark fixture gate
         run: |
           python evaluation/video_analysis_eval.py
@@ -53,7 +59,7 @@ jobs:
             ENV="$ENV" \
             python -m pytest -q
       - name: Type-check private-pilot boundary (mypy)
-        run: python -m mypy --explicit-package-bases --ignore-missing-imports --follow-imports=skip backend/app/config.py backend/app/pilot.py backend/app/notifications.py backend/app/integrations/youtube.py backend/app/ai/cost_guard.py backend/app/tasks/pilot_cleanup.py backend/api/social.py automation/youtube_pipeline.py scripts/pilot_scheduler.py scripts/migrate_with_alert.py scripts/health_monitor.py backend/app/auth.py backend/app/rate_limit.py backend/app/metrics.py backend/main.py
+        run: python -m mypy --explicit-package-bases --ignore-missing-imports --follow-imports=skip backend/app/config.py backend/app/pilot.py backend/app/notifications.py backend/app/integrations/youtube.py backend/app/ai/cost_guard.py backend/app/tasks/pilot_cleanup.py backend/api/social.py automation/youtube_pipeline.py scripts/pilot_scheduler.py scripts/migrate_with_alert.py scripts/health_monitor.py scripts/production_readiness.py backend/app/auth.py backend/app/rate_limit.py backend/app/metrics.py backend/main.py
 
   integration_postgres_redis:
     # Real-Postgres DDL smoke: the explicit-DDL regression in 0001

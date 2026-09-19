@@ -14,6 +14,7 @@
 - [RUNBOOK_YOUTUBE_PRIVATE_PILOT.md](RUNBOOK_YOUTUBE_PRIVATE_PILOT.md) — YouTube private pilot
 - [VIDEO_ANALYSIS.md](VIDEO_ANALYSIS.md) — public-only worker, consent, coverage, readiness
 - [MIGRATIONS.md](MIGRATIONS.md) — Alembic chain และ migration verification
+- [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) — consolidated external-gate evidence
 
 ## 1. ตรวจสถานะโดยไม่ยิง provider
 
@@ -23,6 +24,7 @@
 .\venv\Scripts\python.exe scripts\doctor.py --safe --json
 .\venv\Scripts\python.exe scripts\validate_contract.py
 .\venv\Scripts\python.exe -m alembic heads
+.\venv\Scripts\python.exe scripts\production_readiness.py --json
 ```
 
 ถ้า API ทำงานอยู่ ให้ตรวจเพิ่ม:
