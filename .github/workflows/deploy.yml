@@ -111,10 +111,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # shellcheck disable=SC2029
           ssh_opts=(-i "$HOME/.ssh/production_ed25519" -p "$DEPLOY_PORT"
             -o BatchMode=yes -o StrictHostKeyChecking=yes
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
           remote_script() {
+            # shellcheck disable=SC2029
             ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" \
               "bash -s -- $(printf '%q' "$DEPLOY_PATH") $(printf '%q' "$RELEASE_TAG")"
           }
@@ -134,9 +136,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # shellcheck disable=SC2029
           ssh_opts=(-i "$HOME/.ssh/production_ed25519" -p "$DEPLOY_PORT"
             -o BatchMode=yes -o StrictHostKeyChecking=yes
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
+          # shellcheck disable=SC2029
           printf '%s' "$GHCR_TOKEN" | ssh "${ssh_opts[@]}" \
             "$DEPLOY_USER@$DEPLOY_HOST" \
             "docker login ghcr.io --username $(printf '%q' "$GHCR_USERNAME") --password-stdin >/dev/null"
@@ -145,10 +149,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # shellcheck disable=SC2029
           ssh_opts=(-i "$HOME/.ssh/production_ed25519" -p "$DEPLOY_PORT"
             -o BatchMode=yes -o StrictHostKeyChecking=yes
             -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
           remote_script() {
+            # shellcheck disable=SC2029
             ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" \
               "bash -s -- $(printf '%q' "$DEPLOY_PATH") $(printf '%q' "$RELEASE_TAG") \
               $(printf '%q' "$BACKEND_IMAGE") $(printf '%q' "$FRONTEND_IMAGE") \
@@ -192,6 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in {1..12}; do
+            echo "readiness probe attempt ${attempt}/12"
             if body=$(curl --fail --show-error --location --proto '=https' \
               --tlsv1.2 --max-time 15 "${SMOKE_URL%/}/readyz"); then
               if printf '%s' "$body" | python3 -c \
