@@ -1,16 +1,22 @@
-name: Deploy to Fly.io (manual legacy route)
+name: Deploy Docker Compose host (manual)
 
 on:
   workflow_dispatch:
     inputs:
-      legacy_confirm:
-        description: "Type yes to explicitly use the unverified legacy Fly route"
+      release_tag:
+        description: "Exact reviewed release tag, for example v1.2.3"
         required: true
-        default: "no"
-        type: choice
-        options: ["no", "yes"]
-      fly_app:
-        description: "Verified Fly application name"
+        type: string
+      backend_image:
+        description: "Scanned backend image reference including @sha256 digest"
+        required: true
+        type: string
+      frontend_image:
+        description: "Scanned frontend image reference including @sha256 digest"
+        required: true
+        type: string
+      backup_image:
+        description: "Scanned backup image reference including @sha256 digest"
         required: true
         type: string
       smoke_url:
@@ -19,84 +25,185 @@ on:
         type: string
 
 concurrency:
-  group: deploy
+  group: deploy-production
   cancel-in-progress: false
 
 jobs:
   test:
-    # Re-run the same test suite as CI to gate deploys on a green test run.
-    # If CI is required, this is a redundant safety net for manual triggers.
     name: Test (gate)
     uses: ./.github/workflows/ci.yml
 
   deploy:
-    name: Build & push image, deploy to Fly.io (explicit approval)
+    name: Deploy immutable Compose release over SSH
     needs: test
     runs-on: ubuntu-latest
-    if: github.event_name == 'workflow_dispatch' && inputs.legacy_confirm == 'yes'
+    if: github.event_name == 'workflow_dispatch'
     environment: production
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DEPLOY_HOST: ${{ secrets.PRODUCTION_HOST }}
+      DEPLOY_USER: ${{ secrets.PRODUCTION_USER }}
+      DEPLOY_PORT: ${{ secrets.PRODUCTION_SSH_PORT || '22' }}
+      DEPLOY_PATH: ${{ vars.PRODUCTION_DEPLOY_PATH || '/srv/auto-post' }}
+      GHCR_USERNAME: ${{ secrets.GHCR_READ_USERNAME }}
+      GHCR_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+      RELEASE_TAG: ${{ inputs.release_tag }}
+      BACKEND_IMAGE: ${{ inputs.backend_image }}
+      FRONTEND_IMAGE: ${{ inputs.frontend_image }}
+      BACKUP_IMAGE: ${{ inputs.backup_image }}
+      SMOKE_URL: ${{ inputs.smoke_url }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata (tags, labels)
-        id: meta
-        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=sha,prefix=
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Install flyctl
-        uses: superfly/flyctl-actions/setup-flyctl@ed8efb33836e8b2096c7fd3ba1c8afe303ebbff1 # master at 2026-09-18
-
-      - name: Deploy to Fly.io
-        env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          FLY_APP: ${{ inputs.fly_app }}
+      - name: Validate deployment inputs
+        shell: bash
         run: |
-          flyctl deploy \
-            --remote-only \
-            --app "$FLY_APP" \
-            --image ghcr.io/${{ github.repository }}:${{ github.sha }} \
-            --strategy immediate
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "release_tag must be an exact vX.Y.Z tag" >&2
+            exit 1
+          }
+          [[ "$SMOKE_URL" == https://* ]] || {
+            echo "smoke_url must use HTTPS" >&2
+            exit 1
+          }
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9._:-]+$ ]] || {
+            echo "PRODUCTION_HOST must be a hostname or IP" >&2
+            exit 1
+          }
+          [[ "$DEPLOY_USER" =~ ^[A-Za-z0-9._-]+$ ]] || {
+            echo "PRODUCTION_USER contains unsupported characters" >&2
+            exit 1
+          }
+          [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] || {
+            echo "PRODUCTION_SSH_PORT must be numeric" >&2
+            exit 1
+          }
+          [[ "$DEPLOY_PATH" =~ ^/[A-Za-z0-9._/-]+$ ]] || {
+            echo "PRODUCTION_DEPLOY_PATH must be a simple absolute path" >&2
+            exit 1
+          }
+          for image in "$BACKEND_IMAGE" "$FRONTEND_IMAGE" "$BACKUP_IMAGE"; do
+            [[ "$image" =~ ^ghcr\.io/[A-Za-z0-9._/-]+:[A-Za-z0-9._:@/-]+@sha256:[0-9a-fA-F]{64}$ ]] || {
+              echo "all image inputs must be GHCR @sha256 references" >&2
+              exit 1
+            }
+          done
+          test -n "$GHCR_USERNAME"
+          test -n "$GHCR_TOKEN"
 
-      - name: Smoke test (post-deploy)
+      - name: Configure pinned SSH trust
+        shell: bash
         env:
-          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
-          SMOKE_URL: ${{ inputs.smoke_url }}
+          SSH_PRIVATE_KEY: ${{ secrets.PRODUCTION_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.PRODUCTION_KNOWN_HOSTS }}
         run: |
-          case "$SMOKE_URL" in
-            https://*) ;;
-            *) echo "Smoke URL must use HTTPS"; exit 1 ;;
-          esac
-          sleep 30
-          BODY=$(curl -fsSL "${SMOKE_URL%/}/readyz")
-          printf '%s' "$BODY" | python3 -c 'import json,sys; data=json.load(sys.stdin); raise SystemExit(0 if data.get("ok") is True else 1)'
+          set -euo pipefail
+          test -n "$SSH_PRIVATE_KEY"
+          test -n "$SSH_KNOWN_HOSTS"
+          install -d -m 0700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$HOME/.ssh/production_ed25519"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 0600 "$HOME/.ssh/production_ed25519" "$HOME/.ssh/known_hosts"
+          ssh-keygen -y -f "$HOME/.ssh/production_ed25519" >/dev/null
+
+      - name: Preflight host and reject dirty worktree
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh_opts=(-i "$HOME/.ssh/production_ed25519" -p "$DEPLOY_PORT"
+            -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
+          remote_script() {
+            ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" \
+              "bash -s -- $(printf '%q' "$DEPLOY_PATH") $(printf '%q' "$RELEASE_TAG")"
+          }
+          remote_script <<'REMOTE'
+          set -euo pipefail
+          deploy_path="$1"
+          release_tag="$2"
+          test -d "$deploy_path"
+          test -f "$deploy_path/docker-compose.prod.yml"
+          test -f "$deploy_path/.env.production"
+          test -z "$(git -C "$deploy_path" status --porcelain)"
+          docker compose version >/dev/null
+          git -C "$deploy_path" check-ref-format "refs/tags/$release_tag"
+          REMOTE
+
+      - name: Log in to GHCR on deployment host
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh_opts=(-i "$HOME/.ssh/production_ed25519" -p "$DEPLOY_PORT"
+            -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
+          printf '%s' "$GHCR_TOKEN" | ssh "${ssh_opts[@]}" \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "docker login ghcr.io --username $(printf '%q' "$GHCR_USERNAME") --password-stdin >/dev/null"
+
+      - name: Checkout tag, pin images, migrate, and restart
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh_opts=(-i "$HOME/.ssh/production_ed25519" -p "$DEPLOY_PORT"
+            -o BatchMode=yes -o StrictHostKeyChecking=yes
+            -o UserKnownHostsFile="$HOME/.ssh/known_hosts")
+          remote_script() {
+            ssh "${ssh_opts[@]}" "$DEPLOY_USER@$DEPLOY_HOST" \
+              "bash -s -- $(printf '%q' "$DEPLOY_PATH") $(printf '%q' "$RELEASE_TAG") \
+              $(printf '%q' "$BACKEND_IMAGE") $(printf '%q' "$FRONTEND_IMAGE") \
+              $(printf '%q' "$BACKUP_IMAGE")"
+          }
+          remote_script <<'REMOTE'
+          set -euo pipefail
+          deploy_path="$1"
+          release_tag="$2"
+          backend_image="$3"
+          frontend_image="$4"
+          backup_image="$5"
+          cd "$deploy_path"
+          git fetch --tags --prune origin
+          git checkout --detach "$release_tag"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$release_tag^{commit}")"
+
+          set_image() {
+            name="$1"
+            value="$2"
+            if grep -q "^${name}=" .env.production; then
+              sed -i "s|^${name}=.*|${name}=${value}|" .env.production
+            else
+              printf '%s=%s\n' "$name" "$value" >> .env.production
+            fi
+          }
+          set_image BACKEND_IMAGE "$backend_image"
+          set_image FRONTEND_IMAGE "$frontend_image"
+          set_image BACKUP_IMAGE "$backup_image"
+          set -a
+          . ./.env.production
+          set +a
+          python3 scripts/verify_release_compose.py
+          docker compose --env-file .env.production -f docker-compose.prod.yml pull
+          docker compose --env-file .env.production -f docker-compose.prod.yml up -d --no-build
+          docker compose --env-file .env.production -f docker-compose.prod.yml ps
+          REMOTE
+
+      - name: HTTPS readiness smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..12}; do
+            if body=$(curl --fail --show-error --location --proto '=https' \
+              --tlsv1.2 --max-time 15 "${SMOKE_URL%/}/readyz"); then
+              if printf '%s' "$body" | python3 -c \
+                'import json,sys; raise SystemExit(0 if json.load(sys.stdin).get("ok") is True else 1)'; then
+                exit 0
+              fi
+            fi
+            sleep 10
+          done
+          echo "HTTPS readiness smoke test failed" >&2
+          exit 1
 
       - name: Notify on failure
         if: failure()
-        run: |
-          echo "::error::Deployment failed — check workflow logs"
-          echo "::group::Debug info"
-          flyctl status --json || true
-          echo "::endgroup::"
+        run: echo "::error::Compose deployment failed — inspect the production host and workflow logs"

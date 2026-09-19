@@ -16,7 +16,7 @@ def test_ci_is_callable_by_release_workflows() -> None:
     assert "workflow_call:" in _read(".github", "workflows", "ci.yml")
 
 
-def test_fly_deploy_requires_manual_production_gate() -> None:
+def test_compose_deploy_requires_manual_production_gate() -> None:
     text = _read(".github", "workflows", "deploy.yml")
     assert "\n  push:\n" not in text
     assert "  workflow_dispatch:" in text
@@ -24,12 +24,21 @@ def test_fly_deploy_requires_manual_production_gate() -> None:
     assert "pass-through:" not in text
 
 
-def test_legacy_fly_route_cannot_use_a_hardcoded_host() -> None:
+def test_compose_deploy_uses_pinned_ssh_and_digest_inputs() -> None:
     text = _read(".github", "workflows", "deploy.yml")
-    assert "legacy_confirm" in text
-    assert "fly_app" in text
+    assert not (ROOT / "fly.toml").exists()
+    assert "release_tag" in text
+    assert "backend_image" in text
+    assert "frontend_image" in text
+    assert "backup_image" in text
+    assert "PRODUCTION_SSH_PRIVATE_KEY" in text
+    assert "PRODUCTION_KNOWN_HOSTS" in text
+    assert "StrictHostKeyChecking=yes" in text
+    assert "docker compose" in text
+    assert "git checkout --detach" in text
     assert "smoke_url" in text
-    assert "auto-post-th.fly.dev" not in text
+    assert "flyctl" not in text
+    assert "fly.io" not in text
     assert "/readyz" in text
 
 

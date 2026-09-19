@@ -1,4 +1,4 @@
-# Linux VPS deployment — controlled YouTube private pilot
+# Oracle Always Free / Linux VPS deployment — controlled YouTube private pilot
 
 This deployment is intentionally narrow: one Linux VPS, Postgres, Redis,
 FastAPI, Celery, a dedicated scheduler, daily backups, Caddy HTTPS, and a
@@ -8,12 +8,17 @@ and advertising are not enabled by this Compose stack.
 ## Canonical release boundary
 
 `docker-compose.prod.yml` plus Caddy is the canonical production path for the
-controlled private YouTube pilot. The Fly.io workflow and GitHub content
-pipelines are legacy/manual routes only; their schedules are disabled until a
-real staging target, identity issuer, tenant policy, provider canary, backup
-restore, and rollback path are independently verified. Do not treat a green
-GitHub workflow or a configured Fly hostname as proof that this Compose pilot
-has been deployed.
+controlled private YouTube pilot. The checked-in deployment workflow targets a
+Linux Docker host over pinned SSH; it is provider-neutral and works on an
+Oracle Always Free VM or another Linux VPS. The old Fly configuration has been
+removed. Do not treat a green GitHub workflow or a configured hostname as proof
+that this Compose pilot has been deployed until the HTTPS and external gates
+below have receipts.
+
+Oracle setup, free-tier limitations, DNS, SSH, GHCR, and key creation are in
+[OCI_ALWAYS_FREE.md](OCI_ALWAYS_FREE.md). “Always Free” still requires an
+account that passes Oracle's signup checks and may have regional capacity
+limits; it is not a promise of a no-card production host.
 
 Every release should retain the exact source tag, container image digest,
 SBOM, vulnerability-scan result, and (when enabled by the registry) image
@@ -86,7 +91,9 @@ must be HTTPS and the worker must require the same token stored in
 
 ## Prerequisites
 
-- A Linux VPS with Docker Engine and the Docker Compose plugin.
+- An Oracle Always Free VM or equivalent Linux VPS with Docker Engine and the
+  Docker Compose plugin. The VM must have enough memory for PostgreSQL,
+  Redis, API, worker, beat, backup, monitor, frontend, and Caddy together.
 - A domain with an A/AAAA record pointing to the VPS, and inbound TCP 80/443.
 - A rights-cleared, newly created pilot clip placed in the designated asset
   directory. Do not mount a general media library.
@@ -95,6 +102,17 @@ must be HTTPS and the worker must require the same token stored in
 - An SMTP relay for operator alerts.
 - A CI-passing release tag. Deployment is a manual Compose action from that
   tag; do not deploy an unreviewed working tree.
+
+## GitHub manual deployment
+
+Create the production environment secrets listed in
+[OCI_ALWAYS_FREE.md](OCI_ALWAYS_FREE.md), then run **Deploy Docker Compose host
+(manual)** with the exact reviewed tag, the three scanned GHCR `@sha256` image
+references from the release evidence workflow, and the HTTPS base URL. The
+workflow rejects a dirty host checkout, fetches and checks out the exact tag,
+updates only the three image variables in `.env.production`, runs the checked-in
+Compose migration/restart, and polls `/readyz` over HTTPS. It never builds on
+the host and never disables SSH host-key verification.
 
 ## Provision the host
 

@@ -15,10 +15,11 @@ uploads per UTC day, pilot-only auto-approval, 14-day remote/local/record
 cleanup, SMTP alerts, PostgreSQL backups, and Caddy HTTPS. It does not enable
 Meta, Instagram, TikTok, or advertising.
 
-The canonical production boundary is `docker-compose.prod.yml` plus Caddy.
-Fly.io and scheduled GitHub content workflows are legacy/manual routes and
-remain disabled for unattended publishing until real staging and rollback
-evidence exists.
+The canonical production boundary is `docker-compose.prod.yml` plus Caddy on an
+Oracle Always Free VM or equivalent Linux VPS. The manual GitHub deployment
+workflow uses pinned SSH and immutable GHCR image digests; scheduled GitHub
+content workflows remain disabled for unattended publishing until real staging
+and rollback evidence exists. See [the free-host deployment guide](docs/OCI_ALWAYS_FREE.md).
 
 For a single workstation, use the local-first launcher instead of Docker/VPS:
 [the local private-pilot guide](docs/LOCAL_PILOT.md). It provisions an isolated
