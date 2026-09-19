@@ -65,3 +65,39 @@ def test_restore_checksum_mismatch_fails_before_restore(tmp_path: Path) -> None:
 def test_backup_loop_does_not_swallow_failures() -> None:
     text = Path("scripts/backup_loop.sh").read_text(encoding="utf-8")
     assert "|| true" not in text
+
+
+def test_restore_drill_compares_expected_row_counts(monkeypatch, tmp_path: Path) -> None:
+    from scripts import restore_drill
+
+    calls: list[list[str]] = []
+
+    def fake_run(command, *, env):
+        calls.append(command)
+        return "2"
+
+    monkeypatch.setattr(restore_drill, "_run", fake_run)
+    restore_drill._verify_row_counts(
+        "auto_post_restore",
+        {"pilot_uploads": 2},
+        env={},
+    )
+    assert any('public."pilot_uploads"' in command[-1] for command in calls)
+
+    with pytest.raises(SystemExit, match="row count"):
+        restore_drill._verify_row_counts(
+            "auto_post_restore",
+            {"pilot_uploads": 3},
+            env={},
+        )
+
+
+def test_restore_drill_rejects_unsafe_count_table_name() -> None:
+    from scripts import restore_drill
+
+    with pytest.raises(SystemExit, match="table"):
+        restore_drill._verify_row_counts(
+            "auto_post_restore",
+            {"pilot_uploads; DROP DATABASE auto_post": 1},
+            env={},
+        )

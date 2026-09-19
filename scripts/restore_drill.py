@@ -2,14 +2,17 @@
 
 Without ``--apply`` this only validates the archive.  With ``--apply`` it
 restores into the explicitly named disposable database, then verifies Alembic
-head and a read from ``pilot_uploads``.  Never point it at production.
+head and every table in the required source row-count manifest. Never point it
+at production.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -33,12 +36,54 @@ def _verify_checksum(archive: Path) -> None:
         )
 
 
+def _verify_row_counts(
+    database: str,
+    expected: dict[str, int],
+    *,
+    env: dict[str, str],
+) -> None:
+    """Compare restored counts against an operator-created source manifest."""
+    if not expected:
+        raise SystemExit("restore drill failed: row-count manifest is empty")
+    identifier = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    for table, expected_count in expected.items():
+        if not identifier.fullmatch(table):
+            raise SystemExit(f"restore drill failed: unsafe table name {table!r}")
+        if not isinstance(expected_count, int) or expected_count < 0:
+            raise SystemExit(f"restore drill failed: invalid expected row count for {table}")
+        actual_text = _run(
+            [
+                "psql",
+                "--dbname",
+                database,
+                "--tuples-only",
+                "--command",
+                f'SELECT count(*) FROM public."{table}"',
+            ],
+            env=env,
+        )
+        try:
+            actual_count = int(actual_text.strip())
+        except ValueError as exc:
+            raise SystemExit(f"restore drill failed: invalid row count for {table}") from exc
+        if actual_count != expected_count:
+            raise SystemExit(
+                f"restore drill failed: row count mismatch for {table} "
+                f"(expected {expected_count}, got {actual_count})"
+            )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Validate or restore an Auto-Post PostgreSQL backup")
     parser.add_argument("backup", type=Path)
     parser.add_argument("--database", help="disposable target database name")
     parser.add_argument("--apply", action="store_true", help="actually restore; requires --database")
     parser.add_argument("--expected-head", default="0018_video_analysis_tenant_idempotency")
+    parser.add_argument(
+        "--expected-counts",
+        type=Path,
+        help="JSON source row-count manifest; required for a complete drill",
+    )
     args = parser.parse_args()
     if not args.backup.is_file():
         raise SystemExit(f"backup not found: {args.backup}")
@@ -58,7 +103,16 @@ def main() -> None:
     if revision != args.expected_head:
         raise SystemExit(f"restore drill failed: expected Alembic {args.expected_head}, got {revision!r}")
     _run(["psql", "--dbname", args.database, "--command", "SELECT count(*) FROM pilot_uploads"], env=env)
-    print(f"restore drill passed: schema={revision}, pilot_uploads readable")
+    if not args.expected_counts:
+        raise SystemExit("restore drill failed: --expected-counts is required for a complete drill")
+    try:
+        expected = json.loads(args.expected_counts.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise SystemExit("restore drill failed: invalid row-count manifest") from exc
+    if not isinstance(expected, dict):
+        raise SystemExit("restore drill failed: row-count manifest must be an object")
+    _verify_row_counts(args.database, expected, env=env)
+    print(f"restore drill passed: schema={revision}, row counts matched")
 
 
 if __name__ == "__main__":

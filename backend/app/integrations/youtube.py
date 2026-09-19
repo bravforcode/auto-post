@@ -199,8 +199,16 @@ class YouTubeClient:
                             offset = end + 1
                         continue
                     if put.status_code == 200:
-                        video_id = put.json().get("id", "")
-                        return {"video_id": video_id, "privacyStatus": privacy}
+                        result = put.json()
+                        video_id = result.get("id", "")
+                        observed_privacy = result.get("status", {}).get("privacyStatus")
+                        if not video_id:
+                            raise RuntimeError("YouTube upload response omitted video id")
+                        if observed_privacy != privacy:
+                            raise RuntimeError(
+                                "YouTube provider privacy verification failed"
+                            )
+                        return {"video_id": video_id, "privacyStatus": observed_privacy}
                     raise RuntimeError(
                         f"YouTube upload failed ({put.status_code}): {put.text[:200]}"
                     )

@@ -280,7 +280,7 @@ tag, and inspect the migration log before enabling the scheduler:
 docker compose --env-file .env.production -f docker-compose.prod.yml exec backup python3 /app/backup_postgres.py
 git fetch --tags
 git checkout <new-release-tag>
-# Re-export the three immutable image refs for the tested prior release.
+# Export the three immutable image refs for the tested prior release.
 docker compose --env-file .env.production -f docker-compose.prod.yml pull
 docker compose --env-file .env.production -f docker-compose.prod.yml up -d --no-build
 ~~~
@@ -291,9 +291,10 @@ To immediately stop uploads without stopping review or API access:
 docker compose --env-file .env.production -f docker-compose.prod.yml stop scheduler
 ~~~
 
-To roll application code back, stop the scheduler, check out the prior
-compatible tag, rebuild, and restart API/worker/monitor. Do not downgrade the
-database blindly: restore the verified backup into a disposable database first
-and use a tested migration path. The detailed safety, cleanup, backup, and
-incident procedure is in
+To roll application code back, stop the scheduler, set all three Compose image
+variables to the exact prior immutable digests, pull those refs, and restart
+API/worker/monitor/Caddy with `--no-build`. Do not downgrade the database
+blindly: restore the verified backup into a disposable database first, compare
+the expected row-count manifest, and use a tested migration path. The detailed
+safety, cleanup, backup, and incident procedure is in
 [RUNBOOK_YOUTUBE_PRIVATE_PILOT.md](RUNBOOK_YOUTUBE_PRIVATE_PILOT.md).

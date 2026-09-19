@@ -17,6 +17,7 @@ it never prints credential values, DSNs, or provider response bodies.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 import hashlib
 import ipaddress
 import json
@@ -31,7 +32,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 KNOWN_PRODUCTION_HOSTS = {"auto-post-th.fly.dev"}
-OFFSITE_SCHEMES = {"b2", "file", "https", "r2", "s3"}
+OFFSITE_SCHEMES = {"b2", "https", "r2", "s3"}
+EXPECTED_MIGRATION_HEAD = "0018_video_analysis_tenant_idempotency"
 IMMUTABLE_IMAGE = "@sha256:"
 REQUIRED_ROLLBACK_IMAGES = (
     "ROLLBACK_BACKEND_IMAGE",
@@ -61,17 +63,58 @@ def _https_host(value: str) -> tuple[str | None, str | None]:
         parsed = urllib.parse.urlparse(value)
     except ValueError:
         return None, "invalid URL"
-    if parsed.scheme != "https" or not parsed.hostname:
+    try:
+        hostname = parsed.hostname
+    except ValueError:
+        return None, "invalid URL"
+    if parsed.scheme != "https" or not hostname:
         return None, "URL must use HTTPS"
     if parsed.username or parsed.password:
         return None, "URL must not contain credentials"
     try:
-        address = ipaddress.ip_address(parsed.hostname)
+        address = ipaddress.ip_address(hostname)
     except ValueError:
         address = None
     if address and (address.is_loopback or address.is_private or address.is_link_local):
         return None, "URL must not target a private address"
-    return parsed.hostname.lower(), None
+    return hostname.lower(), None
+
+
+def _read_receipt(name: str) -> dict[str, Any] | None:
+    path = Path(_value(name))
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _receipt_status(receipt: dict[str, Any] | None) -> bool:
+    return receipt is not None and receipt.get("status") == "passed"
+
+
+def _valid_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return True
+
+
+def _future_timestamp(value: Any) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed > datetime.now(timezone.utc)
 
 
 def _staging_gate(*, probe: bool) -> dict[str, str]:
@@ -84,8 +127,24 @@ def _staging_gate(*, probe: bool) -> dict[str, str]:
     assert host is not None
     if host in KNOWN_PRODUCTION_HOSTS:
         return _gate("staging_https", "blocked", "configured host is not a staging target")
+    receipt = _read_receipt("STAGING_RECEIPT")
+    if not _receipt_status(receipt):
+        return _gate("staging_https", "blocked", "staging evidence receipt is not verified")
+    assert receipt is not None
+    if any(
+        (
+            receipt.get("target_url") != value,
+            receipt.get("environment") != "staging",
+            receipt.get("readyz_ok") is not True,
+            receipt.get("worker_status") != "ok",
+            receipt.get("auth_verified") is not True,
+            not isinstance(receipt.get("cors_origin"), str)
+            or not receipt["cors_origin"].startswith("https://"),
+        )
+    ):
+        return _gate("staging_https", "blocked", "staging receipt lacks strict readiness evidence")
     if not probe:
-        return _gate("staging_https", "ready", "HTTPS URL configured; probe not requested")
+        return _gate("staging_https", "blocked", "staging HTTPS probe is required")
     endpoint = value.rstrip("/") + "/readyz"
     request = urllib.request.Request(endpoint, headers={"Accept": "application/json"})
     try:
@@ -98,28 +157,28 @@ def _staging_gate(*, probe: bool) -> dict[str, str]:
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError):
         payload = {}
-    if status != 200 or payload.get("ok") is not True:
+    checks = payload.get("checks", {}) if isinstance(payload, dict) else {}
+    if not (
+        status == 200
+        and payload.get("ok") is True
+        and checks.get("db") == "ok"
+        and checks.get("broker") == "ok"
+        and checks.get("analysis_worker") == "ok"
+    ):
         return _gate("staging_https", "failed", "HTTPS readiness response is not ready")
-    return _gate("staging_https", "ready", "HTTPS readiness probe passed")
+    return _gate("staging_https", "ready", "strict HTTPS readiness probe passed")
 
 
 def _checksum_ok(archive: Path) -> bool:
     sidecar = archive.with_name(archive.name + ".sha256")
     if not sidecar.is_file():
         return False
-    fields = sidecar.read_text(encoding="ascii").strip().split()
-    return bool(fields) and fields[0].lower() == sha256_file(archive)
-
-
-def _receipt_passed(name: str) -> bool:
-    path = Path(_value(name))
-    if not path.is_file():
-        return False
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        fields = sidecar.read_text(encoding="ascii").strip().split()
+        actual = sha256_file(archive)
+    except (OSError, UnicodeDecodeError):
         return False
-    return isinstance(payload, dict) and payload.get("status") == "passed"
+    return bool(fields) and fields[0].lower() == actual
 
 
 def _offsite_gate() -> dict[str, str]:
@@ -137,13 +196,33 @@ def _offsite_gate() -> dict[str, str]:
     archive = Path(archive_name)
     if not archive.is_file() or not _checksum_ok(archive):
         return _gate("offsite_restore", "blocked", "restore archive checksum is not verified")
-    if parsed.scheme != "file" and not _receipt_passed("OFFSITE_RESTORE_RECEIPT"):
-        return _gate(
-            "offsite_restore",
-            "blocked",
-            "remote restore receipt is not verified",
+    receipt = _read_receipt("OFFSITE_RESTORE_RECEIPT")
+    if not _receipt_status(receipt):
+        return _gate("offsite_restore", "blocked", "remote restore receipt is not verified")
+    assert receipt is not None
+    try:
+        expected_sha = sha256_file(archive)
+    except OSError:
+        return _gate("offsite_restore", "blocked", "restore archive cannot be read")
+    counts = receipt.get("row_counts")
+    if any(
+        (
+            receipt.get("archive_sha256") != expected_sha,
+            receipt.get("offsite_uri") != uri,
+            receipt.get("encrypted") is not True,
+            receipt.get("immutable") is not True,
+            not _future_timestamp(receipt.get("immutable_until")),
+            not isinstance(receipt.get("restore_target"), str)
+            or not receipt["restore_target"].strip(),
+            receipt.get("migration_head") != EXPECTED_MIGRATION_HEAD,
+            receipt.get("row_counts_match") is not True,
+            not isinstance(counts, dict)
+            or not counts
+            or any(not isinstance(value, int) or value < 0 for value in counts.values()),
         )
-    return _gate("offsite_restore", "ready", "archive checksum and restore receipt verified")
+    ):
+        return _gate("offsite_restore", "blocked", "restore receipt is not bound to verified evidence")
+    return _gate("offsite_restore", "ready", "remote archive and restore evidence verified")
 
 
 def _immutable_image(value: str) -> bool:
@@ -159,26 +238,63 @@ def _rollback_gate() -> dict[str, str]:
         return _gate("rollback", "blocked", "rollback target and immutable images are required")
     if any(not _immutable_image(_value(name)) for name in REQUIRED_ROLLBACK_IMAGES):
         return _gate("rollback", "blocked", "rollback images must use immutable digests")
-    if not _receipt_passed("ROLLBACK_RECEIPT"):
+    receipt = _read_receipt("ROLLBACK_RECEIPT")
+    if not _receipt_status(receipt):
         return _gate("rollback", "blocked", "rollback rehearsal receipt is not verified")
-    return _gate("rollback", "ready", "target, immutable images, and rehearsal verified")
+    assert receipt is not None
+    health = receipt.get("health")
+    if any(
+        (
+            receipt.get("target") != _value("ROLLBACK_TARGET"),
+            not isinstance(receipt.get("prior_release_tag"), str)
+            or not receipt["prior_release_tag"].startswith("v"),
+            receipt.get("backend_image") != _value("ROLLBACK_BACKEND_IMAGE"),
+            receipt.get("frontend_image") != _value("ROLLBACK_FRONTEND_IMAGE"),
+            receipt.get("backup_image") != _value("ROLLBACK_BACKUP_IMAGE"),
+            receipt.get("scheduler_stopped") is not True,
+            not isinstance(health, dict)
+            or any(health.get(name) != "ok" for name in ("api", "worker", "monitor", "caddy")),
+            not _valid_timestamp(receipt.get("verified_at")),
+        )
+    ):
+        return _gate("rollback", "blocked", "rollback receipt is not bound to service evidence")
+    return _gate("rollback", "ready", "target, immutable images, and recovery evidence verified")
 
 
 def _canary_gate() -> dict[str, str]:
     provider = _value("CANARY_PROVIDER").lower()
     asset_name = _value("CANARY_ASSET")
     privacy = _value("CANARY_PRIVACY").lower()
-    if provider not in {"instagram", "meta", "tiktok", "youtube"}:
-        return _gate("provider_canary", "blocked", "provider must be explicitly selected")
+    if provider != "youtube":
+        return _gate("provider_canary", "blocked", "production canary must use YouTube")
     if not asset_name or not Path(asset_name).is_file():
         return _gate("provider_canary", "blocked", "rights-cleared canary asset is required")
-    if Path(asset_name).stat().st_size == 0:
+    try:
+        asset_path = Path(asset_name)
+        asset_size = asset_path.stat().st_size
+        asset_sha = sha256_file(asset_path)
+    except OSError:
+        return _gate("provider_canary", "blocked", "canary asset cannot be read")
+    if asset_size == 0:
         return _gate("provider_canary", "blocked", "canary asset is empty")
-    if privacy not in {"private", "unlisted"}:
-        return _gate("provider_canary", "blocked", "canary visibility must be private or unlisted")
-    if not _receipt_passed("CANARY_RECEIPT"):
+    if privacy != "private":
+        return _gate("provider_canary", "blocked", "canary visibility must be private")
+    receipt = _read_receipt("CANARY_RECEIPT")
+    if not _receipt_status(receipt):
         return _gate("provider_canary", "blocked", "provider canary receipt is not verified")
-    return _gate("provider_canary", "ready", "asset, restricted visibility, and receipt verified")
+    assert receipt is not None
+    if any(
+        (
+            receipt.get("provider") != "youtube",
+            receipt.get("privacy_status") != "private",
+            receipt.get("observed_visibility") != "private",
+            not isinstance(receipt.get("video_id"), str) or not receipt["video_id"].strip(),
+            not isinstance(receipt.get("channel_id"), str) or not receipt["channel_id"].strip(),
+            receipt.get("asset_sha256") != asset_sha,
+        )
+    ):
+        return _gate("provider_canary", "blocked", "canary receipt is not bound to provider evidence")
+    return _gate("provider_canary", "ready", "private YouTube canary evidence verified")
 
 
 def collect_report(*, probe_staging: bool = False) -> dict[str, Any]:

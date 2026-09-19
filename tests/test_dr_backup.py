@@ -11,6 +11,7 @@ The test is skipped if PG is not reachable (CI without a container)
 or if pg_dump isn't on PATH.
 """
 import asyncio
+import json
 import os
 import shutil
 import subprocess
@@ -92,12 +93,16 @@ def test_restore_drill_defaults_to_current_migration_head(monkeypatch, tmp_path,
 
     backup = tmp_path / "backup.dump"
     backup.touch()
+    counts = tmp_path / "counts.json"
+    counts.write_text(json.dumps({"pilot_uploads": 0}), encoding="utf-8")
     calls = []
 
     def fake_run(command, *, env):
         calls.append(command)
         if "SELECT version_num FROM alembic_version" in command:
             return "0018_video_analysis_tenant_idempotency"
+        if "SELECT count(*) FROM public.\"pilot_uploads\"" in command:
+            return "0"
         return ""
 
     monkeypatch.setattr(restore_drill, "_run", fake_run)
@@ -110,6 +115,8 @@ def test_restore_drill_defaults_to_current_migration_head(monkeypatch, tmp_path,
             "--apply",
             "--database",
             "dr_test_disposable",
+            "--expected-counts",
+            str(counts),
         ],
     )
 

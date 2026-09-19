@@ -866,6 +866,26 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-09-18"
+    },
+    {
+      "id": "readiness-gate-unbound-receipts-20260919",
+      "error": "The first consolidated readiness gate could accept local file storage and receipts containing only status=passed, which did not prove remote backup, restore completeness, rollback recovery, or provider privacy.",
+      "root_cause": "The initial gate treated operator receipt presence as evidence instead of validating receipt fields against archive hashes, immutable retention, image digests, service health, asset hashes, and provider-observed visibility.",
+      "fix": "Reject file:// offsite targets; require bound staging, restore, rollback, and YouTube-private-canary receipts; require a successful strict staging readiness probe; and keep missing evidence blocked.",
+      "tags": ["readiness", "backup", "restore", "rollback", "canary", "security"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-19"
+    },
+    {
+      "id": "youtube-upload-unverified-privacy-20260919",
+      "error": "The YouTube upload client returned the requested privacy status without checking the provider's final response.",
+      "root_cause": "The resumable upload path trusted request metadata and only extracted the provider video id.",
+      "fix": "Require a provider video id and exact final status.privacyStatus match before returning upload success; mismatches now fail closed.",
+      "tags": ["youtube", "provider", "privacy", "canary"],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-09-19"
     }
   ]
 }

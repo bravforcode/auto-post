@@ -23,10 +23,10 @@ report or in git.
 
 | Gate | Required non-secret inputs | Required evidence |
 | --- | --- | --- |
-| Staging HTTPS | `STAGING_BASE_URL` | HTTPS URL is not the known production host; optional `/readyz` probe passes |
-| Offsite restore | `OFFSITE_BACKUP_URI`, `RESTORE_DRILL_ARCHIVE` | archive sidecar checksum; remote targets additionally need `OFFSITE_RESTORE_RECEIPT` with `{"status":"passed"}` |
-| Rollback | `ROLLBACK_TARGET`, three `ROLLBACK_*_IMAGE` values | every image uses `@sha256:<64 hex>` and `ROLLBACK_RECEIPT` says `passed` |
-| Provider canary | `CANARY_PROVIDER`, `CANARY_ASSET`, `CANARY_PRIVACY` | rights-cleared asset, `private`/`unlisted` visibility, and `CANARY_RECEIPT` says `passed` |
+| Staging HTTPS | `STAGING_BASE_URL`, `STAGING_RECEIPT` | strict staging receipt plus a successful `--probe-staging` `/readyz` check with database, broker, and authenticated worker all healthy |
+| Offsite restore | `OFFSITE_BACKUP_URI`, `RESTORE_DRILL_ARCHIVE`, `OFFSITE_RESTORE_RECEIPT` | remote URI (never `file://`), archive SHA, encryption, future immutability expiry, restore target, migration head, and matched row-count manifest |
+| Rollback | `ROLLBACK_TARGET`, three `ROLLBACK_*_IMAGE` values, `ROLLBACK_RECEIPT` | prior tag, exact image refs, scheduler stopped, API/worker/monitor/Caddy health, and verification timestamp |
+| Provider canary | `CANARY_PROVIDER`, `CANARY_ASSET`, `CANARY_PRIVACY`, `CANARY_RECEIPT` | YouTube only, private visibility, asset SHA, provider video ID, channel ID, and provider-observed privacy |
 
 The three rollback image variables are:
 
@@ -36,18 +36,21 @@ ROLLBACK_FRONTEND_IMAGE
 ROLLBACK_BACKUP_IMAGE
 ```
 
-Receipt files are deliberately minimal. A redacted receipt only needs a JSON
-object whose `status` is exactly `passed`; keep detailed logs in the operator's
-incident system, not in the repository or gate output.
+Receipt files are redacted but evidence-bound. Each must contain `status` set
+to `passed` plus the fields listed above; a bare status flag is rejected. Keep
+detailed logs in the operator's incident system, not in the repository or gate
+output.
 
 ## Evidence sequence
 
 1. Deploy a disposable staging target with HTTPS and run `verify_pilot.py` with
-   an isolated site/tenant and a short-lived verification credential.
+   an isolated site/tenant and a short-lived verification credential. Record
+   strict `/readyz`, CORS, auth, and worker evidence in `STAGING_RECEIPT`, then
+   rerun with `--probe-staging`.
 2. Create a fresh PostgreSQL archive, copy it to immutable/offsite storage,
-   verify its checksum, and run `restore_drill.py --apply` against the named
-   disposable database. Write a redacted restore receipt only after the row
-   count and Alembic head match.
+   verify its checksum, and run `restore_drill.py --apply --expected-counts`
+   against the named disposable database. Write a redacted restore receipt
+   only after the row counts and Alembic head match.
 3. Stop the scheduler, switch all Compose services to the prior tested image
    digests, and verify `/readyz`. Write the rollback receipt only after the
    service recovery is observed.
